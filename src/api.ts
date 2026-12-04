@@ -1,6 +1,7 @@
 import type { AuditEntry, ExamImport, ExamPackage, FollowUpDecision, ImportInput, PackageInput, Question, QuestionFields, QuestionHistory, QuestionInput, ReviewStatus } from './data'
 import type { CttItemResult } from './CttPreview'
 import { cognitiveLevels } from '../shared/question-fields.js'
+import type { roles } from '../shared/access.js'
 
 export type GenerationInput = {
   mode?: 'material' | 'topic'
@@ -13,8 +14,9 @@ export type GeneratedQuestion = {
   suggestedMetadata: {title: string; tags: string[]}
 }
 
-export type Workspace = {questions: Question[]; packages: ExamPackage[]}
-export type AuthUser = {username: string; name: string}
+export type WorkspaceSummary = {total: number; counts: Record<string, number>; courses: {course: string; total: number}[]}
+export type Workspace = {questions: Question[]; packages: ExamPackage[]; summary?: WorkspaceSummary}
+export type AuthUser = {username: string; name: string; role: keyof typeof roles; faculty: string; program: string; courses: string[]}
 export type Session = {user: AuthUser; expiresAt: string}
 export const sessionEndedEvent = 'bank-soal:session-ended'
 
@@ -51,6 +53,7 @@ export const logIn = (username: string, password: string) => json<{session: Sess
 export const logOut = () => request('/auth/logout', {method: 'POST'})
 export const getWorkspace = (signal?: AbortSignal) => json<Workspace>('/workspace', {signal})
 export const getDraftExample = () => json<QuestionFields>('/questions/example')
+export const importQuestions = (items: object[]) => json<Question[]>('/questions/import', body('POST', {items}))
 export const generateQuestions = (input: GenerationInput) =>
   json<{questions: GeneratedQuestion[]; drafts: Question[]}>('/questions/generate', body('POST', input))
 
@@ -69,6 +72,11 @@ export const getQuestionHistory = (id: string, signal?: AbortSignal) =>
 
 export const savePackage = (input: PackageInput) => json<ExamPackage>('/packages', body('POST', input))
 export const getAudit = (signal?: AbortSignal) => json<AuditEntry[]>('/audit', {signal})
+export const getAccounts = (signal?: AbortSignal) => json<AuthUser[]>('/accounts', {signal})
+export function saveAccount(input: AuthUser, update: boolean) {
+  const path = update ? `/accounts/${encodeURIComponent(input.username)}` : '/accounts'
+  return json<{account: AuthUser; password?: string}>(path, body(update ? 'PUT' : 'POST', input))
+}
 
 export async function exportQuestionReport(course: string) {
   const response = await request('/reports/questions', body('POST', {course}))
@@ -82,12 +90,16 @@ export type AnalysisResultRow = {
   result: CttItemResult; title: string; currentStatus: Question['status']; currentVersion: number; owner: string
   decision: {decision: FollowUpDecision; reason: string; actor: string; created: string} | null
 }
-export type AnalysisOverview = {imports: ExamImport[]; results: AnalysisResultRow[]}
+export type RaschInput = {n: number; difficulty: number; standardError: number; infit: number; outfit: number; method: string; assessor: string; fit: 'adequate' | 'inadequate'; note: string}
+export type RaschRecord = {id: string; runId: string; questionId: string; data: RaschInput & {model: string; period: string; version: number}; actor: string; created: string}
+export type AnalysisOverview = {imports: ExamImport[]; results: AnalysisResultRow[]; rasch: RaschRecord[]}
 
 export const listImports = (signal?: AbortSignal) => json<ExamImport[]>('/imports', {signal})
 export const createImport = (input: ImportInput) => json<ExamImport>('/imports', body('POST', input))
 export const runAnalysis = (importId: string, blank: 'incorrect' | 'exclude') =>
   json<ExamImport>(`/imports/${encodeURIComponent(importId)}/analysis`, body('POST', {blank}))
 export const getAnalysis = (signal?: AbortSignal) => json<AnalysisOverview>('/analysis', {signal})
+export const saveRasch = (runId: string, questionId: string, input: RaschInput) =>
+  json<RaschRecord>(`/analysis/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/rasch`, body('POST', input))
 export const decideFollowUp = (runId: string, questionId: string, decision: FollowUpDecision, reason: string, revision: number) =>
   json<Question>(`/analysis/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/decision`, body('POST', {decision, reason, revision}))

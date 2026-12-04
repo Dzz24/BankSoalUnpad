@@ -1,6 +1,8 @@
 // Impor respons ujian, analisis CTT, dan tindak lanjut soal (branch eksperimen exp/ctt-alur-penuh).
 // Alur dan aturannya mengikuti docs/rencana-tindak-lanjut-analisis.md.
 import { randomUUID } from 'node:crypto'
+import { inScope, canReadQuestion } from '../shared/access.js'
+import { requirePermission, requireScope, requireQuestionAccess } from './access.mjs'
 import { isValidPeriod } from '../shared/academic-period.js'
 import { analyzeCtt, CTT_METHOD_VERSION, optionLabel } from '../shared/ctt.js'
 import { transaction } from './database.mjs'
@@ -86,6 +88,7 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
   const now = () => new Date().toISOString()
 
   async function createImport(body, account) {
+    requirePermission(account, 'imports')
     const data = inputObject(body)
     const id = requestId(data.id, 'IMP-')
     const packageId = stringField(data.packageId, 'Paket ujian', 80)
@@ -99,9 +102,11 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
     return transaction(pool, async (client) => {
       const {rows: [existing]} = await client.query('SELECT id FROM exam_imports WHERE id = $1', [id])
       if (existing) throw new ApiError(409, 'Impor ini sudah tersimpan. Muat ulang riwayat impor.')
-      const {rows: [pkg]} = await client.query('SELECT id, name FROM exam_packages WHERE id = $1', [packageId])
+      const {rows: [pkg]} = await client.query('SELECT id, name, course, faculty, program FROM exam_packages WHERE id = $1', [packageId])
       if (!pkg) throw new ApiError(404, 'Paket ujian tidak ditemukan.')
+      requireScope(account, pkg)
       const items = await packageItems(client, packageId)
+      items.forEach((item) => requireScope(account, item.snapshot))
       const result = validateResponses(data.rows, items)
       if (result.errorCount) {
         throw Object.assign(new ApiError(422, `File belum bisa disimpan: ${result.errorCount} masalah ditemukan. Perbaiki file lalu unggah ulang.`), {errors: result.errors, errorCount: result.errorCount})
@@ -121,11 +126,11 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
     })
   }
 
-  async function listImports(client = pool, id = null) {
+  async function listImports(client = pool, id = null, account) {
     const {rows} = await client.query(
-      `SELECT imp.id, imp.package_id AS "packageId", pkg.name AS "packageName", pkg.course, imp.period, imp.file_name AS "fileName",
+      `SELECT imp.id, imp.package_id AS "packageId", pkg.name AS "packageName", pkg.course, pkg.faculty, pkg.program, pkg.created_by AS "createdBy", imp.period, imp.file_name AS "fileName",
          imp.participant_count AS "participantCount", imp.row_count AS "rowCount", imp.actor, imp.created,
-         run.id AS "runId", run.created AS "analyzedAt", run.summary
+         run.id AS "runId", run.created AS "analyzedAt", run.summary, run.method_version AS "methodVersion", run.settings AS "analysisSettings"
        FROM exam_imports AS imp
        JOIN exam_packages AS pkg ON pkg.id = imp.package_id
        LEFT JOIN analysis_runs AS run ON run.import_id = imp.id
@@ -133,19 +138,21 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
        ORDER BY imp.created DESC, imp.id`,
       [id],
     )
-    return rows
+    return rows.filter((item) => !account || (inScope(account, item) && (account.role !== 'dosen' || item.createdBy === account.username)))
   }
 
   async function runAnalysis(importId, body, account) {
+    requirePermission(account, 'analyze')
     const data = inputObject(body ?? {})
     const blank = choiceField(data.blank ?? 'incorrect', ['incorrect', 'exclude'], 'Aturan respons kosong')
     return transaction(pool, async (client) => {
-      const [item] = await listImports(client, importId)
+      const [item] = await listImports(client, importId, account)
       if (!item) throw new ApiError(404, 'Impor tidak ditemukan.')
       await client.query('SELECT id FROM exam_imports WHERE id = $1 FOR UPDATE', [importId])
       const {rows: [done]} = await client.query('SELECT id FROM analysis_runs WHERE import_id = $1', [importId])
       if (done) throw new ApiError(409, 'Impor ini sudah dianalisis. Hasil analisis tidak ditimpa.')
       const items = await packageItems(client, item.packageId)
+      items.forEach((item) => requireScope(account, item.snapshot))
       const {rows: responses} = await client.query(
         'SELECT participant_id AS "participantId", question_id AS "itemId", version, response FROM exam_responses WHERE import_id = $1',
         [importId],
@@ -171,17 +178,18 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
       )
       await record(client, account.username, 'analysis.completed', {id: importId, title: `${item.packageName} · ${item.period}`, updated: created},
         `CTT v${CTT_METHOD_VERSION} · respons kosong ${blank === 'incorrect' ? 'dihitung salah' : 'tidak dihitung'}`)
-      return (await listImports(client, importId))[0]
+      return (await listImports(client, importId, account))[0]
     })
   }
 
-  async function overview() {
+  async function overview(account) {
+    requirePermission(account, 'analysis')
     return transaction(pool, async (client) => {
-      const imports = await listImports(client)
+      const imports = await listImports(client, null, account)
       const {rows: results} = await client.query(
         `SELECT result.run_id AS "runId", run.import_id AS "importId", result.question_id AS "questionId", result.version, result.analyzed, result.priority, result.result,
            questions.data->>'title' AS title, questions.data->>'status' AS "currentStatus", (questions.data->>'version')::integer AS "currentVersion",
-           questions.data->>'owner' AS owner,
+           questions.data->>'owner' AS owner, questions.data AS "accessQuestion",
            CASE WHEN decision.decision IS NULL THEN NULL ELSE jsonb_build_object('decision', decision.decision, 'reason', decision.reason, 'actor', decision.actor, 'created', decision.created) END AS decision
          FROM analysis_results AS result
          JOIN analysis_runs AS run ON run.id = result.run_id
@@ -189,11 +197,57 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
          LEFT JOIN follow_up_decisions AS decision ON decision.run_id = result.run_id AND decision.question_id = result.question_id
          ORDER BY run.created DESC, result.question_id`,
       )
-      return {imports, results}
+      const allowedImports = new Set(imports.map((item) => item.id))
+      const visible = results.filter((row) => allowedImports.has(row.importId) &&
+        (account.role !== 'dosen' || canReadQuestion(account, row.accessQuestion)))
+      const {rows: calibration} = await client.query(
+        `SELECT id, run_id AS "runId", question_id AS "questionId", data, actor, created
+         FROM rasch_records WHERE run_id = ANY($1::text[]) ORDER BY created DESC`,
+        [imports.flatMap((item) => item.runId ? [item.runId] : [])],
+      )
+      const visibleKeys = new Set(visible.map(({runId, questionId}) => `${runId}:${questionId}`))
+      return {imports, results: visible.map(({accessQuestion, ...row}) => row),
+        rasch: calibration.filter(({runId, questionId}) => visibleKeys.has(`${runId}:${questionId}`))}
     }, true)
   }
 
+  async function saveRasch(runId, questionId, body, account) {
+    requirePermission(account, 'record-rasch')
+    const data = inputObject(body)
+    const {n, difficulty, standardError, infit, outfit} = data
+    if (!Number.isInteger(n) || n < 2 || ![difficulty, standardError, infit, outfit].every(Number.isFinite) || standardError <= 0 || infit <= 0 || outfit <= 0) {
+      throw new ApiError(400, 'Isi ukuran sampel, kesulitan (logit), galat baku, Infit, dan Outfit dengan nilai valid.')
+    }
+    const calibration = {
+      model: 'Rasch dikotomis', n, difficulty, standardError, infit, outfit,
+      method: stringField(data.method, 'Metode estimasi dan alat', 180),
+      assessor: stringField(data.assessor, 'Pakar penanggung jawab', 120),
+      fit: choiceField(data.fit, ['adequate', 'inadequate'], 'Penilaian kecocokan pakar'),
+      note: stringField(data.note, 'Asumsi, konteks sampel, dan keterbatasan', 2_000),
+    }
+    return transaction(pool, async (client) => {
+      const {rows: [row]} = await client.query(
+        `SELECT pkg.faculty, pkg.program, pkg.course, imp.period, imp.participant_count AS "sampleSize",
+           result.version, snapshot.snapshot->>'title' AS title
+         FROM analysis_results AS result JOIN analysis_runs AS run ON run.id = result.run_id
+         JOIN exam_imports AS imp ON imp.id = run.import_id JOIN exam_packages AS pkg ON pkg.id = imp.package_id
+         JOIN question_versions AS snapshot ON snapshot.question_id = result.question_id AND snapshot.version = result.version
+         WHERE run.id = $1 AND result.question_id = $2`, [runId, questionId],
+      )
+      if (!row || !inScope(account, row)) throw new ApiError(404, 'Hasil ujian tidak ditemukan dalam kewenangan Anda.')
+      if (n > row.sampleSize) throw new ApiError(400, 'Ukuran sampel melebihi peserta pada dataset ini.')
+      const id = `RASCH-${randomUUID().toUpperCase()}`
+      const created = now()
+      const stored = {...calibration, period: row.period, version: row.version}
+      await client.query('INSERT INTO rasch_records (id, run_id, question_id, data, actor, created) VALUES ($1,$2,$3,$4,$5,$6)',
+        [id, runId, questionId, stored, account.username, created])
+      await record(client, account.username, 'analysis.rasch_recorded', {id: questionId, title: row.title, version: row.version, updated: created}, id)
+      return {id, runId, questionId, data: stored, actor: account.username, created}
+    })
+  }
+
   async function decide(runId, questionId, body, account) {
+    requirePermission(account, 'followup')
     const data = inputObject(body)
     const decision = choiceField(data.decision, Object.keys(decisionInfo), 'Keputusan tindak lanjut')
     const reason = stringField(data.reason, 'Alasan keputusan', 2_000)
@@ -213,6 +267,7 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
       if (taken) throw new ApiError(409, 'Tindak lanjut untuk hasil ini sudah diputuskan.')
 
       const current = await requireQuestion(client, questionId, true)
+      requireQuestionAccess(account, current, true)
       checkRevision(current, data.revision)
       // Keputusan hanya untuk soal Disetujui pada versi yang dianalisis. Soal yang sedang direvisi, direview, atau
       // sudah dipensiunkan tidak memerlukan keputusan baru: hasilnya disimpan sebagai riwayat, dan status hanya berubah lewat alurnya sendiri.
@@ -239,5 +294,5 @@ export function createAnalysis(pool, {record, requireQuestion, updateQuestion}) 
     })
   }
 
-  return {createImport, listImports: () => listImports(), runAnalysis, overview, decide}
+  return {createImport, listImports: (account) => listImports(pool, null, account), runAnalysis, overview, decide, saveRasch}
 }

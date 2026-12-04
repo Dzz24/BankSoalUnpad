@@ -59,24 +59,37 @@ def load_ctt(path: str | Path) -> dict[str, dict[str, Any]]:
             if n is None:
                 raise EvaluationError(f"Baris {row_no}: total_responses wajib diisi.")
             key = (row.get("correct_option") or "").strip().upper()
-            if key not in OPTIONS:
-                raise EvaluationError(f"Baris {row_no}: correct_option harus A/B/C/D.")
+            option_count = _number(row.get("option_count", ""), "option_count", row_no, True)
+            option_count = len(OPTIONS) if option_count is None else option_count
+            if option_count not in (2, 4) or key not in OPTIONS[:option_count]:
+                raise EvaluationError(f"Baris {row_no}: jumlah opsi atau kunci tidak valid.")
             counts = {}
             for opt in OPTIONS:
                 count = _number(row.get(f"option_{opt}_count", ""), f"option_{opt}_count", row_no, True)
                 if count is None:
                     raise EvaluationError(f"Baris {row_no}: option_{opt}_count wajib diisi.")
                 counts[opt] = count
+            if any(counts[option] for option in OPTIONS[option_count:]):
+                raise EvaluationError(f"Baris {row_no}: ada respons untuk opsi yang tidak tersedia.")
+            blanks = _number(row.get("blank_count", ""), "blank_count", row_no, True)
+            invalid = _number(row.get("invalid_count", ""), "invalid_count", row_no, True)
+            if sum(counts.values()) + (blanks or 0) + (invalid or 0) > n:
+                raise EvaluationError(f"Baris {row_no}: jumlah pilihan dan respons lain melebihi total respons.")
             p = _number(row.get("difficulty_index", ""), "difficulty_index", row_no)
             if p is not None and not 0 <= p <= 1:
                 raise EvaluationError(
                     f"Baris {row_no}: difficulty_index harus proporsi 0-1, bukan persen 0-100."
                 )
             d = _number(row.get("discrimination_index", ""), "discrimination_index", row_no)
+            if d is not None and not -1 <= d <= 1:
+                raise EvaluationError(f"Baris {row_no}: discrimination_index harus antara -1 dan 1.")
             result[qid] = {
                 "question_id": qid, "item_version": version, "total_responses": n,
                 "difficulty_index": p, "discrimination_index": d,
-                "correct_option": key, "option_counts": counts
+                "correct_option": key, "option_counts": counts, "option_count": option_count,
+                "blank_count": blanks, "invalid_count": invalid,
+                "method": tuple((row.get(field) or "").strip() for field in ("method_version", "blank_policy", "group_fraction")),
+                "period": (row.get("period") or "").strip(),
             }
     return result
 
@@ -102,7 +115,8 @@ def load_pairs(ctt1, ctt2, mapping_path=None):
                 used1.add(a); used2.add(b)
     else:
         for qid in sorted(set(ctt1) & set(ctt2)):
-            pairs.append({"old": qid, "new": qid, "relation": "revised", "notes": "Dipadankan otomatis berdasarkan ID yang sama."})
+            relation = "same_version" if ctt1[qid]["item_version"] == ctt2[qid]["item_version"] else "revised"
+            pairs.append({"old": qid, "new": qid, "relation": relation, "notes": "Dipadankan otomatis berdasarkan ID yang sama."})
             used1.add(qid); used2.add(qid)
     unmatched = ([{"period": "CTT1", "question_id": q, "note": "Tidak memiliki pasangan pada CTT2/mapping."} for q in sorted(set(ctt1)-used1)] +
                  [{"period": "CTT2", "question_id": q, "note": "Tidak memiliki pasangan pada CTT1/mapping."} for q in sorted(set(ctt2)-used2)])
@@ -122,11 +136,15 @@ def initial_review(ctt1):
             observations.append("Tidak ada respons; hasil belum dapat ditafsirkan.")
             followup.append("Periksa ketersediaan data respons.")
         else:
-            unused = [o for o in OPTIONS if o != key and counts[o] == 0]
+            unused = [o for o in OPTIONS if o != key and counts[o] == 0] if item["option_count"] == 4 else []
             if unused:
                 observations.append("Pengecoh tidak dipilih pada sampel ini: " + ", ".join(unused) + ".")
                 followup.append("Tinjau kewajaran pengecoh dan karakteristik/ukuran sampel.")
-            if sum(counts.values()) != n:
+            if item["blank_count"]:
+                observations.append(f"Respons kosong: {item['blank_count']}.")
+            if item["invalid_count"]:
+                observations.append(f"Respons tidak valid: {item['invalid_count']}.")
+            if sum(counts.values()) + (item["blank_count"] or 0) + (item["invalid_count"] or 0) != n:
                 observations.append(f"Jumlah pilihan ({sum(counts.values())}) tidak sama dengan total_responses ({n}).")
                 followup.append("Konfirmasi aturan respons kosong dan definisi total respons dengan Rizki.")
         d = item["discrimination_index"]
@@ -158,10 +176,15 @@ def compare(ctt1, ctt2, pairs):
         p1, p2 = a["difficulty_index"], b["difficulty_index"]
         d1, d2 = a["discrimination_index"], b["discrimination_index"]
         notes = []
+        compatible = a["method"] == b["method"]
         if pair["relation"] == "replacement":
             notes.append("Replacement: butir CTT2 adalah pengganti; jangan menyebutnya peningkatan butir yang sama.")
+        elif pair["relation"] == "same_version":
+            notes.append("Kedua ujian menggunakan versi butir yang sama.")
         else:
             notes.append("Revised: interpretasikan hati-hati jika peserta/kondisi ujian berbeda.")
+        if not compatible:
+            notes.append("Versi metode atau pengaturan berbeda; selisih indeks dikosongkan.")
         if a["total_responses"] != b["total_responses"]:
             notes.append("Jumlah respons berbeda antara CTT1 dan CTT2.")
         if a["correct_option"] != b["correct_option"]:
@@ -173,18 +196,19 @@ def compare(ctt1, ctt2, pairs):
         row = {
             "ctt1_question_id": a["question_id"], "ctt1_version": a["item_version"],
             "ctt2_question_id": b["question_id"], "ctt2_version": b["item_version"],
+            "ctt1_period": a["period"], "ctt2_period": b["period"],
             "relation": pair["relation"], "mapping_notes": pair["notes"],
             "ctt1_total_responses": a["total_responses"], "ctt2_total_responses": b["total_responses"],
             "ctt1_difficulty_index": p1, "ctt2_difficulty_index": p2,
-            "difficulty_delta_ctt2_minus_ctt1": round(p2-p1, 4) if p1 is not None and p2 is not None else None,
+            "difficulty_delta_ctt2_minus_ctt1": round(p2-p1, 4) if compatible and p1 is not None and p2 is not None else None,
             "ctt1_discrimination_index": d1, "ctt2_discrimination_index": d2,
-            "discrimination_delta_ctt2_minus_ctt1": round(d2-d1, 4) if d1 is not None and d2 is not None else None,
+            "discrimination_delta_ctt2_minus_ctt1": round(d2-d1, 4) if compatible and d1 is not None and d2 is not None else None,
             "ctt1_correct_option": a["correct_option"], "ctt2_correct_option": b["correct_option"],
             "interpretation_note": " ".join(notes)
         }
         for opt in OPTIONS:
-            p_old = proportion(a["option_counts"][opt], a["total_responses"])
-            p_new = proportion(b["option_counts"][opt], b["total_responses"])
+            p_old = proportion(a["option_counts"][opt], a["total_responses"]) if opt in OPTIONS[:a["option_count"]] else None
+            p_new = proportion(b["option_counts"][opt], b["total_responses"]) if opt in OPTIONS[:b["option_count"]] else None
             row[f"ctt1_option_{opt}_count"] = a["option_counts"][opt]
             row[f"ctt2_option_{opt}_count"] = b["option_counts"][opt]
             row[f"ctt1_option_{opt}_proportion"] = p_old

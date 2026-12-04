@@ -1,6 +1,8 @@
 import { ArrowRight, BookOpen, Check, ClipboardCheck, ClipboardList, Clock3, FilePlus2, Plus, RotateCcw, type LucideIcon } from 'lucide-react'
 import { formatDate, formatNumber, statusInfo, type Question, type Status, type Tone } from './data'
 import { Bar, PageHeading, StatusPill, TextLink } from './ui'
+import { can } from '../shared/access.js'
+import type { AuthUser, WorkspaceSummary } from './api'
 
 const metrics: Array<{title: string; icon: LucideIcon; tone: Tone; href: string; status?: Status}> = [
   {title: 'Total Soal', icon: BookOpen, tone: 'blue', href: '#/bank-soal'},
@@ -10,12 +12,25 @@ const metrics: Array<{title: string; icon: LucideIcon; tone: Tone; href: string;
 ]
 
 const actions = [
-  {title: 'Buat Soal', description: 'Tulis soal baru atau mulai dari contoh AI.', icon: FilePlus2, tone: 'blue', href: '#/buat-soal'},
-  {title: 'Review Soal', description: 'Periksa draf yang menunggu keputusan.', icon: ClipboardCheck, tone: 'amber', href: '#/review-soal'},
-  {title: 'Buat Paket Ujian', description: 'Susun paket dari soal yang disetujui.', icon: ClipboardList, tone: 'purple', href: '#/paket-ujian?baru=1'},
+  {title: 'Buat Soal', description: 'Tulis soal baru atau gunakan bantuan AI.', icon: FilePlus2, tone: 'blue', href: '#/buat-soal', permission: 'write'},
+  {title: 'Review Soal', description: 'Periksa draf yang menunggu keputusan.', icon: ClipboardCheck, tone: 'amber', href: '#/review-soal', permission: 'review'},
+  {title: 'Buat Paket Ujian', description: 'Susun paket dari soal yang disetujui.', icon: ClipboardList, tone: 'purple', href: '#/paket-ujian?baru=1', permission: 'packages'},
 ]
 
-export function Dashboard({questions, onOpen}: {questions: Question[]; onOpen: (id: string) => void}) {
+export function Dashboard({questions, onOpen, user, summary}: {questions: Question[]; onOpen: (id: string) => void; user: AuthUser; summary?: WorkspaceSummary}) {
+  if (summary) return <>
+    <PageHeading title="Dashboard" description="Ringkasan agregat bank soal sesuai kewenangan akun." />
+    <section className="metric-grid" aria-label="Ringkasan status soal">
+      {metrics.map(({title, icon: Icon, tone, status}) => <div className="metric card" key={title}>
+        <span className={`icon-tile tone-${tone}`}><Icon size={21} /></span><span className="metric-label">{title}</span>
+        <span className="metric-value">{formatNumber(status ? summary.counts[status] ?? 0 : summary.total)}</span>
+      </div>)}
+    </section>
+    <section className="card table-card"><div className="table-tools"><h2>Ringkasan Mata Kuliah</h2></div>
+      <table><thead><tr><th>Mata Kuliah</th><th>Jumlah Soal</th></tr></thead>
+        <tbody>{summary.courses.map((item) => <tr key={item.course}><th scope="row">{item.course}</th><td>{formatNumber(item.total)}</td></tr>)}</tbody></table>
+    </section>
+  </>
   const count = (status?: Status) => status ? questions.filter((question) => question.status === status).length : questions.length
   const recent = [...questions].sort((first, second) => second.updated.localeCompare(first.updated)).slice(0, 4)
   const distribution: Status[] = ['approved', 'review', 'revision', 'draft']
@@ -23,10 +38,10 @@ export function Dashboard({questions, onOpen}: {questions: Question[]; onOpen: (
 
   return <>
     <PageHeading title="Dashboard" description="Pantau koleksi soal, antrean review, dan kualitas soal."
-      action={<a className="button primary" href="#/buat-soal"><Plus size={18} /> Buat Soal</a>} />
+      action={can(user, 'write') && <a className="button primary" href="#/buat-soal"><Plus size={18} /> Buat Soal</a>} />
 
     <section className="metric-grid" aria-label="Ringkasan Bank Soal">
-      {metrics.map(({title, icon: Icon, tone, href, status}) => <a className="metric card" href={href} key={title}>
+      {metrics.map(({title, icon: Icon, tone, href, status}) => <a className="metric card" href={href === '#/review-soal' && !can(user, 'review') ? '#/bank-soal?status=review' : href} key={title}>
         <span className={`icon-tile tone-${tone}`}><Icon size={21} strokeWidth={1.9} aria-hidden="true" /></span>
         <span className="metric-label">{title}</span>
         <span className="metric-value">{formatNumber(count(status))}</span>
@@ -66,7 +81,7 @@ export function Dashboard({questions, onOpen}: {questions: Question[]; onOpen: (
     <section className="quick-section">
       <div className="panel-heading"><h2>Aksi Cepat</h2></div>
       <div className="quick-grid">
-        {actions.map(({title, description, icon: Icon, tone, href}) => <a className="quick-card card" href={href} key={title}>
+        {actions.filter((action) => can(user, action.permission)).map(({title, description, icon: Icon, tone, href}) => <a className="quick-card card" href={href} key={title}>
           <span className={`icon-tile tone-${tone}`}><Icon size={20} strokeWidth={1.9} aria-hidden="true" /></span>
           <span><strong>{title}</strong><small>{description}</small></span>
           <ArrowRight size={17} className="quick-arrow" aria-hidden="true" />

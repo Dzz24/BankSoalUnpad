@@ -1,9 +1,13 @@
-import { Archive, BookOpen, Check, Download, PencilLine, ShieldCheck, Upload } from 'lucide-react'
+import { Archive, Check, Download, PencilLine, ShieldCheck, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { decideFollowUp, getAnalysis, type AnalysisOverview, type AnalysisResultRow } from './api'
 import { choiceLabel, priorityInfo, sufficiencyLabel } from './CttPreview'
 import { downloadCsv, formatDate, formatDecimal, type FollowUpDecision, type Question } from './data'
 import { Dialog, Empty, PageHeading, Pill, StatusPill } from './ui'
+import { can, canEditQuestion } from '../shared/access.js'
+import type { AuthUser } from './api'
+import { CttComparison, downloadEvaluationCsv } from './CttComparison'
+import { RaschArchive } from './RaschArchive'
 
 const decisionInfo: Record<FollowUpDecision, {label: string; description: string; tone: 'green' | 'amber' | 'gray'}> = {
   keep: {label: 'Pertahankan', description: 'Status tetap Disetujui', tone: 'green'},
@@ -31,9 +35,9 @@ const closedInfo = (row: AnalysisResultRow) => ({
   outdated: `Hasil ini untuk versi ${row.version}, sedangkan soal sekarang versi ${row.currentVersion}. Keputusan diambil dari hasil analisis versi terbaru.`,
 } as Record<string, string>)[followState(row)]
 
-type Props = {params: URLSearchParams; questions: Question[]; onApplied: (question: Question) => void; onToast: (message: string) => void}
+type Props = {params: URLSearchParams; questions: Question[]; onApplied: (question: Question) => void; onToast: (message: string) => void; user: AuthUser}
 
-export function Analysis({params, questions, onApplied, onToast}: Props) {
+export function Analysis({params, questions, onApplied, onToast, user}: Props) {
   const [data, setData] = useState<AnalysisOverview | null>(null)
   const [error, setError] = useState('')
   const [importId, setImportId] = useState(params.get('impor') ?? '')
@@ -60,9 +64,9 @@ export function Analysis({params, questions, onApplied, onToast}: Props) {
 
   return <>
     <PageHeading title="Analisis Kualitas Soal" description="Hasil analisis CTT per paket ujian dan tindak lanjut per butir soal."
-      action={<a className="button primary" href="#/hasil-ujian?impor=1"><Upload size={17} /> Impor Hasil Ujian</a>} />
+      action={can(user, 'imports') && <a className="button primary" href="#/hasil-ujian?impor=1"><Upload size={17} /> Impor Hasil Ujian</a>} />
     {!current ? <section className="card"><Empty title="Belum ada hasil analisis" description="Impor hasil ujian per paket, lalu jalankan analisis CTT dari halaman Hasil Ujian."
-      action={<a className="button secondary" href="#/hasil-ujian">Buka Hasil Ujian</a>} /></section> : <>
+      action={can(user, 'imports') && <a className="button secondary" href="#/hasil-ujian">Buka Hasil Ujian</a>} /></section> : <>
       <div className="filter-row analysis-filters">
         <select aria-label="Paket ujian dan periode" value={current.id} onChange={(event) => {setImportId(event.target.value); setView('all')}}>
           {analyzed.map((item) => <option key={item.id} value={item.id}>{item.packageName} · {item.period} · {formatDate(item.created)}</option>)}
@@ -100,6 +104,7 @@ export function Analysis({params, questions, onApplied, onToast}: Props) {
                 row.result.effectiveDistractors === null ? '' : `${row.result.effectiveDistractors}/${row.result.distractorCount}`, sufficiencyLabel[row.result.sufficiency],
                 row.priority ? priorityInfo[row.priority].label : '', row.decision ? decisionInfo[row.decision.decision].label : '', row.decision?.reason ?? '']),
             ])}><Download size={15} /> Unduh CSV</button>
+            <button className="button secondary compact" disabled={!rows.length} onClick={() => downloadEvaluationCsv(current, rows)}><Download size={15} /> Unduh CSV Evaluasi CTT</button>
           </div>
         </div>
         {shown.length ? <div className="table-scroll" tabIndex={0} aria-label="Tabel hasil analisis per soal"><table>
@@ -111,18 +116,17 @@ export function Analysis({params, questions, onApplied, onToast}: Props) {
             <td>{number(row.result.discrimination)}<small className="cell-note">r pbis {number(row.result.pointBiserial)}</small></td>
             <td>{row.result.effectiveDistractors === null ? (row.result.distractorCount ? '—' : 'Tidak berlaku') : `${row.result.effectiveDistractors} / ${row.result.distractorCount}`}</td>
             <td>{sufficiencyLabel[row.result.sufficiency]}<small className="cell-note">n = {row.result.n}</small></td>
-            <td className="action-cell">{followState(row) === 'pending'
+            <td className="action-cell">{followState(row) === 'pending' && can(user, 'followup') && questions.some((question) => question.id === row.questionId && canEditQuestion(user, question))
               ? <button className="button primary compact table-action" onClick={() => setDetail(row)} aria-label={`Tinjau ${row.title}`}>Tinjau</button>
               : <button className="button secondary compact table-action" onClick={() => setDetail(row)} aria-label={`Detail ${row.title}`}>Detail</button>}</td>
           </tr>)}</tbody>
         </table></div> : <Empty title="Tidak ada soal di tampilan ini" description="Semua soal yang perlu ditinjau sudah diputuskan." />}
       </section>
+      <CttComparison before={current} imports={analyzed} results={data.results} />
+      <RaschArchive key={current.id} rows={rows} records={data.rasch.filter((item) => item.runId === current.runId)}
+        canRecord={can(user, 'record-rasch')} participantCount={current.participantCount} onSaved={() => {reload(); onToast('Hasil Rasch dicatat.')}} />
     </>}
-    <section className="card guidance">
-      <span className="icon-tile tone-purple"><BookOpen size={21} /></span>
-      <div><h2>Rasch / IRT · Analisis Lanjutan</h2><p>Belum tersedia. Menurut BRD, Rasch/IRT masuk tahap 2 dan dijalankan bila data respons dan kecocokan model memadai.</p></div>
-    </section>
-    {detail && <ResultDialog row={detail} question={questions.find((item) => item.id === detail.questionId)} onClose={() => setDetail(null)}
+    {detail && <ResultDialog row={detail} question={questions.find((item) => item.id === detail.questionId)} allowDecision={can(user, 'followup') && Boolean(questions.find((item) => item.id === detail.questionId && canEditQuestion(user, item)))} onClose={() => setDetail(null)}
       onDecided={(question, decision) => {
         onApplied(question)
         setDetail(null)
@@ -223,13 +227,13 @@ function FollowUpStatus({rows, pendingAll, onShowPending}: {rows: AnalysisResult
   </div>
 }
 
-function ResultDialog({row, question, onClose, onDecided}: {row: AnalysisResultRow; question?: Question; onClose: () => void; onDecided: (question: Question, decision: FollowUpDecision) => void}) {
+function ResultDialog({row, question, onClose, onDecided, allowDecision}: {row: AnalysisResultRow; question?: Question; onClose: () => void; onDecided: (question: Question, decision: FollowUpDecision) => void; allowDecision: boolean}) {
   const [decision, setDecision] = useState<FollowUpDecision | null>(null)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const result = row.result
-  const canDecide = followState(row) === 'pending' && question
+  const canDecide = allowDecision && followState(row) === 'pending' && question
   const closed = closedInfo(row)
 
   async function submit() {

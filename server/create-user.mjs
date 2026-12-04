@@ -4,11 +4,14 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { hashPassword, usernamePattern } from './auth.mjs'
 import { createPool, prepareSchema, transaction } from './database.mjs'
+import { roles } from '../shared/access.js'
+import { courses } from '../shared/question-fields.js'
+import { choiceField, stringField } from './validation.mjs'
 
 async function createUser() {
   const {values, positionals} = parseArgs({
     allowPositionals: true,
-    options: {name: {type: 'string'}, 'credentials-file': {type: 'string'}},
+    options: {name: {type: 'string'}, role: {type: 'string', default: 'dosen'}, faculty: {type: 'string', default: 'FMIPA'}, program: {type: 'string', default: 'Informatika'}, course: {type: 'string', multiple: true}, 'credentials-file': {type: 'string'}},
   })
   const username = positionals[0]?.trim().toLowerCase() ?? ''
   if (positionals.length !== 1 || !usernamePattern.test(username)) {
@@ -16,6 +19,10 @@ async function createUser() {
   }
   const name = values.name?.trim() ?? username
   if (!name || name.length > 80) throw new Error('Nama tampilan harus diisi dan maksimal 80 karakter.')
+  const role = choiceField(values.role, Object.keys(roles), 'Role')
+  const faculty = stringField(values.faculty, 'Fakultas', 80)
+  const program = stringField(values.program, 'Program studi', 80)
+  const allowedCourses = values.course?.map((course) => choiceField(course, courses, 'Mata kuliah')) ?? [...courses]
 
   const password = randomBytes(18).toString('base64url')
   const salt = randomBytes(16)
@@ -28,9 +35,9 @@ async function createUser() {
     await transaction(pool, async (client) => {
       await prepareSchema(client)
       const result = await client.query(
-        `INSERT INTO auth_users (username, display_name, password_salt, password_hash)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (username) DO NOTHING`,
-        [username, name, salt, hash],
+        `INSERT INTO auth_users (username, display_name, password_salt, password_hash, role, faculty, program, courses)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (username) DO NOTHING`,
+        [username, name, salt, hash, role, faculty, program, allowedCourses],
       )
       if (!result.rowCount) throw new Error('Nama pengguna sudah dipakai.')
       if (filename) {

@@ -1,0 +1,34 @@
+[
+  {
+    "id": "normalisasi-2nf",
+    "input": {
+      "mode": "material",
+      "course": "Basis Data",
+      "topic": "Normalisasi 2NF",
+      "material": "Relasi KRS memakai kunci gabungan (NIM, kode_mk). Nama mahasiswa bergantung pada NIM dan nama mata kuliah bergantung pada kode_mk. Nilai bergantung pada kedua atribut kunci. Bentuk normal kedua meniadakan ketergantungan parsial atribut nonkunci pada kunci kandidat.",
+      "count": 3,
+      "cognitiveLevel": "penerapan"
+    }
+  },
+  {
+    "id": "stack-antrian",
+    "input": {
+      "mode": "material",
+      "course": "Struktur Data",
+      "topic": "Stack dan antrean",
+      "material": "Stack menggunakan LIFO. Push menambah elemen teratas dan pop mengambil elemen teratas. Antrean menggunakan FIFO. Enqueue menambah elemen ke belakang dan dequeue mengambil elemen terdepan. Keduanya dapat menyimpan urutan penambahan yang sama tetapi menghasilkan urutan pengambilan berbeda.",
+      "count": 2,
+      "cognitiveLevel": "analisis"
+    }
+  },
+  {
+    "id": "pencarian-biner",
+    "input": {
+      "mode": "topic",
+      "course": "Algoritma",
+      "topic": "Prasyarat dan batas pencarian biner",
+      "count": 2,
+      "cognitiveLevel": "memahami"
+    }
+  }
+]

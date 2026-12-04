@@ -124,7 +124,9 @@ test('Gemini uses its API key header and JSON Schema and returns the same three 
     assert(body.generation_config.max_output_tokens > 0)
     return geminiResponse(example.response)
   }})
-  assert.deepEqual(result, example.response)
+  assert.deepEqual(result.questions, example.response.questions)
+  assert.equal(result.generation.provider, 'gemini')
+  assert.match(result.generation.promptHash, /^[a-f0-9]{64}$/)
   assert.equal(generatedQuestionFields(result.questions[2], 'Basis Data').answer, 2)
 })
 

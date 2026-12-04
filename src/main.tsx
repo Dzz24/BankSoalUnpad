@@ -3,6 +3,7 @@ import { BarChart3, Bell, BookOpen, ChevronDown, ClipboardCheck, ClipboardList, 
 import { useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Analysis } from './Analysis'
+import { Accounts } from './Accounts'
 import { getWorkspace, reviewQuestion, savePackage, saveQuestion, type AuthUser, type Workspace } from './api'
 import { AuthGate } from './Auth'
 import { Dashboard } from './Dashboard'
@@ -12,6 +13,12 @@ import { statusInfo, type PackageInput, type Profile, type Question, type Questi
 import { Dialog, Empty, StatusPill } from './ui'
 import { Packages, Reports, Results, Settings } from './WorkspacePages'
 import './styles.css'
+import { can, canEditQuestion, roles } from '../shared/access.js'
+
+const pagePermissions: Record<string, string> = {
+  dashboard: 'dashboard', 'bank-soal': 'bank', 'buat-soal': 'write', 'review-soal': 'review',
+  'paket-ujian': 'packages', 'hasil-ujian': 'imports', 'analisis-kualitas': 'analysis', laporan: 'reports', 'audit-log': 'audit', 'kelola-pengguna': 'accounts',
+}
 
 const navigation: Array<{path: string; title: string; icon: LucideIcon}> = [
   {path: 'dashboard', title: 'Dashboard', icon: LayoutDashboard},
@@ -84,14 +91,17 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
   const [path, query = ''] = location.split('?')
   const params = new URLSearchParams(query)
   const known = navigation.find((item) => item.path === path)
-  const page = known?.path ?? (['buat-soal', 'pengaturan', 'audit-log'].includes(path) ? path : 'dashboard')
+  const page = known?.path ?? (['buat-soal', 'pengaturan', 'audit-log', 'kelola-pengguna'].includes(path) ? path : 'dashboard')
+  const allowedPage = page === 'pengaturan' || can(user, pagePermissions[page])
   const activeNav = page === 'buat-soal' ? 'bank-soal' : page
-  const extraTitles: Record<string, string> = {'buat-soal': 'Buat Soal', pengaturan: 'Pengaturan Sistem', 'audit-log': 'Audit Log'}
+  const extraTitles: Record<string, string> = {'buat-soal': 'Buat Soal', pengaturan: 'Pengaturan Sistem', 'audit-log': 'Audit Log', 'kelola-pengguna': 'Kelola Pengguna'}
   const title = known?.title ?? extraTitles[page] ?? 'Dashboard'
   const reviewQueue = questions.filter((question) => question.status === 'review')
   const currentDetail = detail ? questions.find((question) => question.id === detail.id) : undefined
   const editingId = params.get('id')
-  const editing = questions.find((question) => question.id === editingId && ['draft', 'revision'].includes(question.status))
+  const copyId = params.get('salin')
+  const copyFrom = questions.find((question) => question.id === copyId && user.courses.includes(question.course))
+  const editing = questions.find((question) => question.id === editingId && ['draft', 'revision'].includes(question.status) && canEditQuestion(user, question))
   const initials = profile.name.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('')
 
   useEffect(() => {
@@ -119,7 +129,7 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
 
   useEffect(() => {
     const onShortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (can(user, 'bank') && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setDetail(null)
         setOverlay('search')
@@ -208,8 +218,8 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
         </a>
       </div>
       <div className="topbar-actions">
-        <button type="button" className="global-search" onClick={() => setOverlay('search')} aria-label="Buka pencarian soal"><Search size={17} /><span>Cari soal</span><kbd>Ctrl K</kbd></button>
-        <button type="button" className="icon-button notification-button" aria-label={`Pemberitahuan, ${reviewQueue.length} soal menunggu review`} onClick={() => setOverlay('notifications')}><Bell size={20} />{reviewQueue.length > 0 && <span className="notification-dot" />}</button>
+        {can(user, 'bank') && <button type="button" className="global-search" onClick={() => setOverlay('search')} aria-label="Buka pencarian soal"><Search size={17} /><span>Cari soal</span><kbd>Ctrl K</kbd></button>}
+        {can(user, 'review') && <button type="button" className="icon-button notification-button" aria-label={`Pemberitahuan, ${reviewQueue.length} soal menunggu review`} onClick={() => setOverlay('notifications')}><Bell size={20} />{reviewQueue.length > 0 && <span className="notification-dot" />}</button>}
         <button type="button" className="profile" aria-label="Buka profil akun" onClick={() => {setSignOutError(''); setOverlay('profile')}}><span className="avatar">{initials}</span><span className="profile-copy"><strong>{profile.name}</strong><small>@{user.username}</small></span><ChevronDown size={16} className="profile-chevron" /></button>
       </div>
     </header>
@@ -217,37 +227,41 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
     {mobileNav && <button type="button" tabIndex={-1} aria-hidden="true" className="mobile-overlay" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar${mobileNav ? ' sidebar-open' : ''}`} id="sidebar">
       <nav aria-label="Menu utama">
-        {navigation.map(({path, title, icon: Icon}) => <a key={path} href={`#/${path}`} className="nav-link" aria-current={activeNav === path ? 'page' : undefined} onClick={() => setMobileNav(false)}>
+        {navigation.filter(({path}) => can(user, pagePermissions[path])).map(({path, title, icon: Icon}) => <a key={path} href={`#/${path}`} className="nav-link" aria-current={activeNav === path ? 'page' : undefined} onClick={() => setMobileNav(false)}>
           <Icon size={19} strokeWidth={1.8} aria-hidden="true" /><span>{title}</span>
           {path === 'review-soal' && reviewQueue.length > 0 && <span className="nav-count">{reviewQueue.length}</span>}
         </a>)}
       </nav>
       <nav className="settings-nav" aria-label="Administrasi">
         <span className="nav-section">Administrasi</span>
-        <a href="#/audit-log" className="nav-link" aria-current={activeNav === 'audit-log' ? 'page' : undefined} onClick={() => setMobileNav(false)}><History size={19} strokeWidth={1.8} /><span>Audit Log</span></a>
+        {can(user, 'audit') && <a href="#/audit-log" className="nav-link" aria-current={activeNav === 'audit-log' ? 'page' : undefined} onClick={() => setMobileNav(false)}><History size={19} strokeWidth={1.8} /><span>Audit Log</span></a>}
+        {can(user, 'accounts') && <a href="#/kelola-pengguna" className="nav-link" aria-current={activeNav === 'kelola-pengguna' ? 'page' : undefined} onClick={() => setMobileNav(false)}><SettingsIcon size={19} strokeWidth={1.8} /><span>Kelola Pengguna</span></a>}
         <a href="#/pengaturan" className="nav-link" aria-current={activeNav === 'pengaturan' ? 'page' : undefined} onClick={() => setMobileNav(false)}><SettingsIcon size={19} strokeWidth={1.8} /><span>Pengaturan Sistem</span></a>
       </nav>
-      <div className="sidebar-footer"><span className="status-dot" /> Data demo</div>
+      <div className="sidebar-footer"><span className="status-dot" /> {roles[user.role]?.label}</div>
     </aside>
 
     <main className="main" aria-labelledby={workspace ? 'page-title' : undefined} key={location}>
       {loadError && <section className="card" aria-label="Status backend"><Empty title="Data Bank Soal belum bisa dimuat" description={loadError}
         action={<button className="button secondary" onClick={() => {setLoadError(''); setLoadAttempt(loadAttempt + 1)}}>Coba Lagi</button>} /></section>}
       {!workspace && !loadError && <p className="loading-state" role="status">Memuat data Bank Soal…</p>}
-      {workspace && <>
-      {page === 'dashboard' && <Dashboard questions={questions} onOpen={openQuestion} />}
-      {page === 'bank-soal' && <QuestionBank questions={questions} params={params} onOpen={openQuestion} />}
+      {workspace && !allowedPage && <Empty title="Akses terbatas" description="Halaman ini berada di luar kewenangan akunmu." action={<a className="button secondary" href="#/dashboard">Buka Dashboard</a>} />}
+      {workspace && allowedPage && <>
+      {page === 'dashboard' && <Dashboard questions={questions} onOpen={openQuestion} user={user} summary={workspace.summary} />}
+      {page === 'bank-soal' && <QuestionBank questions={questions} params={params} onOpen={openQuestion} canCreate={can(user, 'write')} />}
       {page === 'review-soal' && <Review questions={questions} onOpen={openQuestion} />}
-      {page === 'buat-soal' && (editingId && !editing
+      {page === 'buat-soal' && ((editingId && !editing) || (copyId && !editingId && !copyFrom)
         ? <Empty title="Soal tidak tersedia untuk diedit" description="Pilih soal berstatus draf atau perlu revisi." action={<a className="button secondary" href="#/bank-soal">Kembali ke Bank Soal</a>} />
-        : <QuestionEditor question={editing} onSave={submitQuestion} onGenerated={acceptGeneratedQuestions}
+        : <QuestionEditor question={editing} copyFrom={copyFrom} onSave={submitQuestion} onGenerated={acceptGeneratedQuestions}
+          onImported={(drafts) => {drafts.forEach(applyQuestion); setToast(`${drafts.length} draf berhasil diimpor.`); window.location.hash = '/bank-soal'}}
           batchQuestions={(params.get('batch') ?? '').split(',').map((id) => questions.find((item) => item.id === id && ['draft', 'revision'].includes(item.status))).filter((item): item is Question => Boolean(item))} />)}
-      {page === 'analisis-kualitas' && <Analysis params={params} questions={questions} onApplied={applyQuestion} onToast={setToast} />}
+      {page === 'analisis-kualitas' && <Analysis params={params} questions={questions} onApplied={applyQuestion} onToast={setToast} user={user} />}
       {page === 'paket-ujian' && <Packages packages={workspace.packages} questions={questions} initialOpen={params.has('baru')} onAdd={addPackage} />}
       {page === 'hasil-ujian' && <Results packages={workspace.packages} questions={questions} initialOpen={params.has('impor') && params.get('impor') === '1'} onChanged={refreshWorkspace} onToast={setToast} />}
       {page === 'laporan' && <Reports questions={questions} />}
       {page === 'pengaturan' && <Settings profile={profile} onSave={(next) => {setProfile(next); setToast('Pengaturan disimpan.')}} />}
       {page === 'audit-log' && <AuditLog />}
+      {page === 'kelola-pengguna' && <Accounts user={user} onSaved={setToast} />}
       </>}
     </main>
 
@@ -261,7 +275,7 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
       <footer className="dialog-footer"><a className="button primary" href="#/review-soal" onClick={() => setOverlay(null)}>Buka Review Soal</a></footer>
     </Dialog>}
     {overlay === 'profile' && <Dialog title="Profil Akun" onClose={() => setOverlay(null)}>
-      <div className="dialog-content profile-detail"><span className="avatar">{initials}</span><div><h3>{profile.name}</h3><p className="muted">@{user.username} · {profile.faculty}</p></div>
+      <div className="dialog-content profile-detail"><span className="avatar">{initials}</span><div><h3>{profile.name}</h3><p className="muted">@{user.username} · {roles[user.role]?.label} · {user.faculty} / {user.program}</p></div>
         {signOutError && <p className="form-error sign-out-error" role="alert">{signOutError}</p>}
       </div>
       <footer className="dialog-footer">
@@ -269,7 +283,8 @@ function App({user, onSignOut}: {user: AuthUser; onSignOut: () => Promise<void>}
         <button type="button" className="button danger" disabled={signingOut} onClick={() => void signOut()}><LogOut size={17} /> {signingOut ? 'Sedang keluar…' : 'Keluar'}</button>
       </footer>
     </Dialog>}
-    {currentDetail && detail && <QuestionDialog key={currentDetail.id} question={currentDetail} review={detail.review} onClose={() => setDetail(null)} onDecision={decide} />}
+    {currentDetail && detail && <QuestionDialog key={currentDetail.id} question={currentDetail} review={detail.review && can(user, 'review')} canEdit={canEditQuestion(user, currentDetail)}
+      canDuplicate={can(user, 'write') && user.courses.includes(currentDetail.course)} onClose={() => setDetail(null)} onDecision={decide} />}
     <div className="toast-area" aria-live="polite">{toast && <div className="toast"><span>{toast}</span><button type="button" aria-label="Tutup pesan" onClick={() => setToast('')}><X size={17} /></button></div>}</div>
   </div>
 }

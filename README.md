@@ -10,11 +10,11 @@ Gunakan Node.js 22.18 atau lebih baru dan server PostgreSQL yang berjalan. Siapk
 
 ```sh
 npm ci
-npm run auth:create-user -- admin --name "Admin Bank Soal"
+npm run auth:create-demo-users
 npm run dev
 ```
 
-Buat akun sekali per pengguna. Perintah di atas membuat kata sandi acak dan menampilkannya di terminal. Gunakan `--credentials-file storage/login-lokal.txt` untuk menyimpannya ke berkas lokal baru yang dikecualikan dari Git. Akun `admin` yang sudah disiapkan di komputer ini dapat memakai kredensial dari berkas tersebut.
+Perintah membuat enam akun pada database baru dan menyimpan kredensial di `storage/akun-role.json`. Jika database sudah memakai username lama berawalan `demo.`, jalankan `npm run auth:create-demo-users -- --migrate` untuk memindahkannya.
 
 Buka [http://127.0.0.1:5173](http://127.0.0.1:5173) dan masuk dengan akun Bank Soal. Satu proses menjalankan frontend dan API. Aplikasi membuat tabel dan mengisi data contoh pada penggunaan pertama jika database masih kosong.
 
@@ -31,7 +31,7 @@ Database cloud baru diisi data contoh. Untuk membuat akun pada database cloud, b
 ```powershell
 $cloudUrl = Read-Host 'DATABASE_URL PostgreSQL cloud' -AsSecureString
 $env:DATABASE_URL = [System.Net.NetworkCredential]::new('', $cloudUrl).Password
-npm.cmd run auth:create-user -- admin --name 'Admin Bank Soal'
+npm.cmd run auth:create-user -- admin --name 'Admin Bank Soal' --role admin_prodi
 ```
 
 Kalau ingin membawa data dan akun yang sudah ada, pulihkan backup PostgreSQL lokal ke database cloud sebelum pertama kali membuka aplikasi. Kredensial database disimpan di pengaturan deployment Vercel.
@@ -56,19 +56,31 @@ Default sumbernya `storage/bank-soal.sqlite`. Gunakan `npm run db:migrate:sqlite
 
 ## Alur demo
 
-- **Bank Soal** mendukung pencarian, filter, detail, dan penyuntingan draf.
+- **Bank Soal** mendukung pencarian, filter, detail, penyuntingan, penggandaan, dan impor JSON sebagai draf. Unduh format melalui **Buat Soal → Impor Soal JSON**.
 - **Buat Soal** menyediakan editor manual dan generator AI dari topik saja atau materi rujukan, dengan jumlah soal dan level C1–C6. Hasil yang valid disimpan sebagai draf dan dapat dibuka satu per satu di editor. Contoh statis juga tersedia untuk mencoba penyuntingan.
 - **Review Soal** mendukung persetujuan, permintaan revisi, dan penolakan. Catatan diperlukan untuk revisi dan penolakan.
 - **Riwayat Soal** menampilkan versi lama dan aktif, catatan perubahan, keputusan review per versi, dan paket ujian yang memuat soal.
 - **Paket Ujian** menautkan versi yang disetujui saat paket disimpan dan menampilkan cakupan topik serta level kognitif.
 - **Audit Log** menampilkan 100 aktivitas backend terbaru, termasuk pembuatan atau penyuntingan soal, review, paket ujian, dan ekspor laporan.
-- **Hasil Ujian** memeriksa format CSV, menampilkan pratinjau, dan mencatat nama file serta jumlah baris.
-- **Analisis Kualitas** menggunakan hasil CTT contoh dan menampilkan keadaan kosong untuk hasil kalibrasi Rasch/IRT.
+- **Hasil Ujian** memvalidasi CSV atau XLSX terhadap paket dan versi soal, menyimpan respons di PostgreSQL, dan menyediakan perintah analisis CTT. Untuk XLSX, gunakan kolom template di sheet pertama dan simpan ID sebagai teks.
+- **Analisis Kualitas** menampilkan CTT, distribusi opsi, dan tindak lanjut per versi soal. Pilih hasil ujian pembanding untuk melihat perubahan CTT 1 dan CTT 2. Tombol **Unduh CSV Evaluasi CTT** menghasilkan masukan untuk [evaluator Risyam](evaluation/README.md), termasuk untuk pemetaan butir pengganti.
+- **Arsip Rasch** mencatat hasil Rasch dikotomis dari alat yang disepakati pakar, dengan tautan ke versi butir dan dataset, periode, ukuran sampel, estimasi, galat baku, dan pemeriksaan kecocokan. Analis atau admin unit dapat menambah catatan melalui **Analisis Kualitas**.
+- **Kelola Pengguna** memungkinkan admin sistem membuat dan memperbarui akun, peran, serta penugasan. Admin unit mengelola akun operasional dalam unit dan cakupan mata kuliah yang ditugaskan kepadanya.
 - **Laporan** mengunduh CSV dari backend. Ekspor memuat judul dan metadata, sementara isi soal serta kunci tersedia di detail soal.
 
-Soal, paket, riwayat versi, dan audit tersimpan di PostgreSQL. Pratinjau CSV, riwayat impor contoh, dan pengaturan profil tampilan masih berjalan di browser. Soal dan paket dari prototipe browser dapat diunduh sebagai JSON lewat **Pengaturan Sistem** pada browser yang menyimpannya.
+Soal, paket, riwayat versi, audit, impor respons, dan hasil CTT tersimpan di PostgreSQL. Pratinjau CSV dan pengaturan profil tampilan berjalan di browser. Soal dan paket dari prototipe browser dapat diunduh sebagai JSON lewat **Pengaturan Sistem** pada browser yang menyimpannya.
 
-Backend memakai akun lokal. Sesi berlaku delapan jam dan dapat ditutup melalui **Profil Akun → Keluar**. Audit log mencatat nama pengguna dari sesi yang aktif. Backlog mencakup integrasi login Unpad dan hak akses per role, pengelolaan pengguna dan data master, pemrosesan impor CSV/XLSX di server, serta perhitungan CTT dan kalibrasi Rasch/IRT.
+Backend memakai akun dengan enam role, cakupan fakultas/prodi, dan penugasan mata kuliah. Sesi berlaku delapan jam dan dapat ditutup melalui **Profil Akun → Keluar**. Audit log mencatat aktor, waktu, dan objek perubahan. Penggunaan institusional masih membutuhkan master akademik resmi, konfigurasi SSO/LMS, penetapan metode kalibrasi oleh pakar, dan penerimaan operasional.
+
+## Akun demo per role
+
+Username demo adalah `admin` (Admin Fakultas/Prodi), `admin_sistem`, `dosen`, `reviewer`, `analis`, dan `pimpinan`. Kata sandi tersimpan di `storage/akun-role.json`, yang dikecualikan dari Git. Perintah dapat dijalankan ulang menggunakan berkas yang sama. Opsi `--migrate` memindahkan kepemilikan soal dan paket dari akun demo lama. Untuk database cloud, siapkan berkas kredensial terpisah dengan kata sandi minimal 16 karakter dan pilih berkas tersebut dengan `--credentials-file`.
+
+Untuk membuat pengguna lain, gunakan `npm run auth:create-user -- nama --name "Nama Pengguna" --role dosen --faculty FMIPA --program Informatika --course "Basis Data"`. Opsi `--course` dapat diulang. Tanpa opsi tersebut, akun mendapat cakupan seluruh mata kuliah aplikasi pada unit yang ditentukan. Role yang tersedia adalah `admin_sistem`, `admin_prodi`, `dosen`, `reviewer`, `analis`, dan `pimpinan`.
+
+Backend memeriksa role dan cakupan setiap tindakan. Dosen mengakses soal sendiri atau yang dibagikan kepadanya, reviewer mengakses antrean dalam penugasannya, dan analis mengelola impor serta analisis. Pimpinan menerima ringkasan agregat. Admin sistem menerima ringkasan dan audit yang judul objeknya disamarkan. Pada konfigurasi demo, admin unit memiliki hak operasional termasuk review dalam unitnya.
+
+[Naskah demo per role](docs/demo-per-role.md) menjelaskan urutan login, tindakan, dan narasi untuk dosen. [Audit kontribusi tim](docs/audit-kontribusi-tim.md) merinci implementasi Dzikri, Risyam, dan Rizky yang sudah tersedia beserta pekerjaan berikutnya.
 
 ## Generator soal AI
 
@@ -87,12 +99,16 @@ Jalankan `npm run test:ai` untuk memeriksa kontrak keluaran dan penanganan kegag
 | POST | `/api/auth/logout` | Akhiri sesi aktif |
 | GET | `/api/workspace` | Daftar soal dan paket |
 | POST | `/api/questions` | Simpan soal baru sebagai draf atau ajukan review |
+| POST | `/api/questions/import` | Impor 1–25 soal JSON sebagai draf dalam satu transaksi |
 | POST | `/api/questions/generate` | Buat 1–10 soal AI dan simpan seluruh hasil valid sebagai draf |
 | PUT | `/api/questions/:id` | Edit dan ajukan ulang soal menggunakan revisi data terakhir |
 | POST | `/api/questions/:id/review` | Simpan keputusan review menggunakan revisi data terakhir |
 | GET | `/api/questions/:id/history` | Versi soal, keputusan review, dan riwayat paket |
 | POST | `/api/packages` | Buat paket dari soal yang sudah disetujui |
 | GET | `/api/audit` | Audit log terbaru |
+| GET, POST | `/api/accounts` | Daftar akun dalam cakupan pengelolaan atau buat akun |
+| PUT | `/api/accounts/:username` | Perbarui profil administratif, peran, dan penugasan |
+| POST | `/api/analysis/:runId/questions/:questionId/rasch` | Catat hasil kalibrasi Rasch untuk versi soal pada ujian terkait |
 | POST | `/api/reports/questions` | Buat dan catat ekspor CSV berdasarkan filter mata kuliah |
 
 Endpoint fitur Bank Soal memerlukan cookie sesi dari login. Endpoint pemeriksaan kesehatan server bisa diakses tanpa akun.

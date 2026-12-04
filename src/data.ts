@@ -24,6 +24,8 @@ export type Question = {
   explanation: string
   status: Status
   owner: string
+  ownerUsername?: string
+  sharedWith?: string[]
   faculty: string
   program: string
   updated: string
@@ -58,6 +60,7 @@ export type AnalysisSummary = {
   reliability: {kr20: number | null; note: string | null}; followUp: Record<Priority, number>
 }
 export type ExamImport = {
+  methodVersion?: string | null; analysisSettings?: {blank?: 'incorrect' | 'exclude'; groupFraction?: number} | null
   id: string; packageId: string; packageName: string; course: Course; period: string; fileName: string
   participantCount: number; rowCount: number; actor: string; created: string; runId: string | null; analyzedAt: string | null; summary: AnalysisSummary | null
 }
@@ -86,6 +89,9 @@ export const auditLabels = {
   'review.rejected': 'Soal ditolak',
   'package.created': 'Paket dibuat',
   'report.exported': 'Laporan dibuat',
+  'account.created': 'Akun dibuat',
+  'account.updated': 'Akses akun diperbarui',
+  'analysis.rasch_recorded': 'Hasil Rasch dicatat',
   'import.created': 'Hasil ujian diimpor',
   'analysis.completed': 'Analisis CTT dijalankan',
   'analysis.kept': 'Soal dipertahankan dari analisis',

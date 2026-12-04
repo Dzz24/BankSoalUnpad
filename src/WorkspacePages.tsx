@@ -87,6 +87,32 @@ export function Packages({packages, questions, initialOpen, onAdd}: {packages: E
 
 const csvColumns = ['id_peserta', 'id_soal', 'versi_soal', 'respons'] as const
 
+async function readResponseRows(file: File): Promise<ResponseRow[]> {
+  if (file.name.toLowerCase().endsWith('.xlsx')) {
+    const {readSheet} = await import('read-excel-file/browser')
+    const [header = [], ...rows] = await readSheet(file)
+    const labels = header.map((cell) => String(cell ?? '').trim().toLowerCase())
+    const positions = csvColumns.map((name) => labels.indexOf(name))
+    if (positions.some((position, index) => position === -1 || position !== labels.lastIndexOf(csvColumns[index]))) {
+      throw new Error('Sheet pertama harus memuat setiap kolom template tepat satu kali.')
+    }
+    return rows.map((row, index) => {
+      const values = positions.map((position) => row[position])
+      if (values.some((value) => value != null && typeof value !== 'string' && typeof value !== 'number')) {
+        throw new Error(`Baris ${index + 2} memuat nilai selain teks atau angka pada kolom respons atau identitas.`)
+      }
+      const [id_peserta, id_soal, versi_soal, respons] = values.map((value) => String(value ?? '').trim())
+      return {id_peserta, id_soal, versi_soal, respons}
+    })
+  }
+  const parsed = Papa.parse<ResponseRow>(await file.text(), {header: true, skipEmptyLines: 'greedy', transformHeader: (value) => value.trim().toLowerCase(), transform: (value) => value.trim()})
+  if (csvColumns.some((name) => !parsed.meta.fields?.includes(name)) || Object.keys(parsed.meta.renamedHeaders ?? {}).length) {
+    throw new Error('CSV harus memuat setiap kolom template tepat satu kali.')
+  }
+  if (parsed.errors.length) throw new Error('Format baris CSV tidak konsisten.')
+  return parsed.data.map(({id_peserta, id_soal, versi_soal, respons}) => ({id_peserta, id_soal, versi_soal, respons}))
+}
+
 type ResultsProps = {packages: ExamPackage[]; questions: Question[]; initialOpen: boolean; onChanged: () => void; onToast: (message: string) => void}
 
 export function Results({packages, questions, initialOpen, onChanged, onToast}: ResultsProps) {
@@ -135,18 +161,16 @@ export function Results({packages, questions, initialOpen, onChanged, onToast}: 
     setRowErrors(null)
     setLoading(false)
     if (!file) return
-    if (!file.name.toLowerCase().endsWith('.csv') || file.size > 5 * 1024 * 1024) {
-      setError('Pilih file CSV dengan ukuran maksimal 5 MB.')
+    if (!/\.(csv|xlsx)$/i.test(file.name) || file.size > 5 * 1024 * 1024) {
+      setError('Pilih file CSV atau XLSX dengan ukuran maksimal 5 MB.')
       return
     }
     setLoading(true)
     try {
-      const source = await file.text()
+      const allRows = await readResponseRows(file)
       if (id !== readId.current) return
-      const parsed = Papa.parse<ResponseRow>(source, {header: true, skipEmptyLines: 'greedy', transformHeader: (value) => value.trim().toLowerCase(), transform: (value) => value.trim()})
-      if (csvColumns.some((name) => !parsed.meta.fields?.includes(name))) throw new Error('Kolom CSV belum lengkap. Gunakan template di bawah.')
-      if (parsed.errors.length || !parsed.data.length) throw new Error('CSV kosong atau format barisnya tidak konsisten.')
-      setPreview({id, name: file.name, total: parsed.data.length, rows: parsed.data.slice(0, 4), allRows: parsed.data})
+      if (!allRows.length || allRows.length > 50_000) throw new Error('File harus berisi 1 sampai 50.000 baris respons.')
+      setPreview({id, name: file.name, total: allRows.length, rows: allRows.slice(0, 4), allRows})
     } catch (error) {
       if (id === readId.current) setError(error instanceof Error ? error.message : 'File gagal dibaca.')
     } finally {
@@ -227,7 +251,7 @@ export function Results({packages, questions, initialOpen, onChanged, onToast}: 
             <select aria-label="Tahun akademik" value={year} onChange={(event) => {setYear(event.target.value); importId.current = ''}}>{academicYears().map((item) => <option key={item}>{item}</option>)}</select>
           </div></fieldset>
         </div>
-        <label className="file-drop"><span className="icon-tile tone-blue"><FileSpreadsheet size={24} /></span><strong>Pilih file respons CSV</strong><small>Gunakan ID peserta samaran. Satu baris per peserta per soal. Maksimal 5 MB.</small><input type="file" accept=".csv,text/csv" onChange={(event) => void read(event.target.files?.[0])} /></label>
+        <label className="file-drop"><span className="icon-tile tone-blue"><FileSpreadsheet size={24} /></span><strong>Pilih file respons CSV atau XLSX</strong><small>Gunakan ID peserta samaran. Untuk XLSX, taruh data di sheet pertama dan simpan ID sebagai teks. Maksimal 5 MB.</small><input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void read(event.target.files?.[0])} /></label>
         <button className="text-button" onClick={() => downloadCsv('template-respons-ujian.csv', [[...csvColumns], ...(selectedPackage?.items.slice(0, 3).map((item) => ['P001', item.questionId, String(item.version), 'A']) ?? [['P001', 'BS-240', '1', 'A']])])}><Download size={16} /> Unduh Template CSV untuk Paket Ini</button>
         {loading && <p className="muted" role="status">Membaca file…</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -235,7 +259,7 @@ export function Results({packages, questions, initialOpen, onChanged, onToast}: 
           <ul>{rowErrors.errors.map((item, index) => <li key={index}>{item.row ? `Baris ${item.row}: ` : ''}{item.message}</li>)}</ul>
           {rowErrors.count > rowErrors.errors.length && <p className="muted">Menampilkan {rowErrors.errors.length} masalah pertama.</p>}</div>}
         {preview && <><p><strong>{preview.name}</strong> · {preview.total} baris respons</p>
-          <div className="table-scroll preview-table" tabIndex={0} aria-label="Tabel pratinjau CSV"><table>
+          <div className="table-scroll preview-table" tabIndex={0} aria-label="Tabel pratinjau respons"><table>
             <thead><tr><th>Peserta</th><th>Soal</th><th>Versi</th><th>Respons</th></tr></thead>
             <tbody>{preview.rows.map((row, index) => <tr key={index}><td>{row.id_peserta}</td><td>{row.id_soal}</td><td>{row.versi_soal}</td><td>{row.respons || 'Kosong'}</td></tr>)}</tbody>
           </table></div>

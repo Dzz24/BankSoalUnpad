@@ -19,7 +19,7 @@ if (!database.endsWith('_exp') && !values.force) {
   process.exit(1)
 }
 
-const account = {username: values.actor, name: 'M Rizky Khatami'}
+const account = {username: values.actor, name: 'M Rizky Khatami', role: 'admin_prodi', faculty: 'FMIPA', program: 'Informatika', courses: ['Basis Data']}
 const course = 'Basis Data'
 const soal = [
   {title: 'Uji CTT 01 – Fungsi Kunci Primer', topic: 'Kunci relasi', level: 'Memahami', format: 'Pilihan Ganda', stem: 'Apa fungsi utama kunci primer (primary key) pada sebuah tabel relasional?', options: ['Mengidentifikasi setiap baris secara unik', 'Mempercepat semua jenis kueri', 'Menghubungkan tabel ke basis data lain', 'Menyimpan nilai default kolom'], answer: 0, explanation: 'Kunci primer menjamin setiap baris dapat dibedakan secara unik dan tidak bernilai NULL.'},

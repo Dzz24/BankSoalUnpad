@@ -2,7 +2,7 @@
 
 Branch `exp/ctt-ai-generate` menggabungkan generator soal AI (`feat/ai-generate`) dengan alur penuh CTT (`exp/ctt-alur-penuh`): impor respons, analisis, lalu tindak lanjut per soal. Panduan ini menjelaskan cara menyiapkan dan menjalankan demo dari awal sampai akhir dalam sekitar 15 menit.
 
-> Status: eksperimen. Belum ada pembagian peran, setiap impor hanya bisa dianalisis sekali, dan angka batas CTT masih default yang menunggu persetujuan ahli asesmen (lihat `docs/rencana-tindak-lanjut-analisis.md`).
+> Status: eksperimen. Pembagian enam role sudah tersedia. Untuk demo bergantian akun, gunakan `docs/demo-per-role.md`. Setiap impor hanya bisa dianalisis sekali, dan angka batas CTT masih default yang menunggu persetujuan ahli asesmen (lihat `docs/rencana-tindak-lanjut-analisis.md`).
 
 ## 1. Persiapan (sekali saja)
 
@@ -27,7 +27,7 @@ Branch `exp/ctt-ai-generate` menggabungkan generator soal AI (`feat/ai-generate`
 3. Buat akun login bila database eksperimen masih kosong:
 
    ```powershell
-   npm.cmd run auth:create-user -- <nama_pengguna> --name '<Nama Tampilan>' --credentials-file storage/kredensial-<nama_pengguna>.txt
+   npm.cmd run auth:create-user -- <nama_pengguna> --name '<Nama Tampilan>' --role admin_prodi --credentials-file storage/kredensial-<nama_pengguna>.txt
    ```
 
    Ganti `<nama_pengguna>` (3–40 karakter: huruf, angka, titik, garis bawah, atau tanda hubung) dan `<Nama Tampilan>` sesuai akun yang ingin dibuat. Kata sandi dibuat acak dan disimpan di file `--credentials-file` (folder `storage/` tidak ikut ke Git). Di macOS/Linux, pakai `npm` sebagai ganti `npm.cmd`.

@@ -5,6 +5,8 @@ import { createAnalysis } from './analysis.mjs'
 import { initializeDatabase, transaction } from './database.mjs'
 import { seedPackages, seedQuestions } from './seed.mjs'
 import { ApiError, checkRevision, choiceField, inputObject, questionInput, requestId, stringField } from './validation.mjs'
+import { can, canReadQuestion, inScope } from '../shared/access.js'
+import { requirePermission, requireQuestionAccess, requireScope } from './access.mjs'
 
 const editableStatuses = ['draft', 'revision']
 const decisions = {approved: 'review.approved', revision: 'review.revision_requested', rejected: 'review.rejected'}
@@ -66,8 +68,8 @@ async function updateQuestion(client, question) {
 
 async function insertPackage(client, item) {
   const {rowCount} = await client.query(
-    'INSERT INTO exam_packages (id, name, course, created) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING',
-    [item.id, item.name, item.course, item.created],
+    'INSERT INTO exam_packages (id, name, course, created, created_by, faculty, program) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING',
+    [item.id, item.name, item.course, item.created, item.createdBy ?? null, item.faculty ?? 'FMIPA', item.program ?? 'Informatika'],
   )
   return rowCount === 1
 }
@@ -83,7 +85,7 @@ async function insertPackageItems(client, packageId, questions) {
 
 async function listPackages(client, id = null) {
   const {rows} = await client.query(
-    `SELECT package.id, package.name, package.course, package.created,
+    `SELECT package.id, package.name, package.course, package.created, package.created_by AS "createdBy", package.faculty, package.program,
        COALESCE(jsonb_agg(jsonb_build_object(
          'questionId', item.question_id, 'version', item.version, 'title', versions.snapshot->>'title',
          'topic', versions.snapshot->>'topic', 'level', versions.snapshot->>'level'
@@ -120,9 +122,12 @@ export async function openWorkspace(pool) {
   }
 
   async function createQuestion(client, id, fields, status, note, account, metadata = {}) {
-    const question = {...fields, ...metadata, id, status, updated: now(), version: 1, revision: 1, owner: account.name, faculty: 'FMIPA', program: 'Informatika', priority: 'Normal'}
+    requirePermission(account, 'write')
+    requireScope(account, {...fields, faculty: account.faculty, program: account.program})
+    const question = {...fields, ...metadata, id, status, updated: now(), version: 1, revision: 1, owner: account.name, ownerUsername: account.username, faculty: account.faculty, program: account.program, priority: 'Normal'}
     if (!(await insertQuestion(client, question))) {
       const current = await requireQuestion(client, id)
+      requireQuestionAccess(account, current, true)
       if (sameFields(current, fields) && current.status === status) return current
       throw new ApiError(409, 'ID soal sudah tersimpan. Muat ulang daftar soal sebelum menyimpan lagi.')
     }
@@ -132,20 +137,47 @@ export async function openWorkspace(pool) {
     return question
   }
 
-  async function saveGeneratedQuestions(items, account) {
+  async function saveGeneratedQuestions(items, account, generation) {
     const validated = items.map(({fields, suggestedMetadata}) => ({
       fields: questionInput({...fields, status: 'draft'}).fields, suggestedMetadata,
     }))
     return transaction(pool, async (client) => {
       const drafts = []
       for (const {fields, suggestedMetadata} of validated) {
-        drafts.push(await createQuestion(client, `BS-${randomUUID().toUpperCase()}`, fields, 'draft', 'Draf dibuat melalui generator AI.', account, {source: 'ai', suggestedMetadata}))
+        drafts.push(await createQuestion(client, `BS-${randomUUID().toUpperCase()}`, fields, 'draft', 'Draf dibuat melalui generator AI.', account, {source: 'ai', suggestedMetadata, generation}))
+      }
+      return drafts
+    })
+  }
+
+  async function importQuestions(body, account) {
+    requirePermission(account, 'write')
+    const {items} = inputObject(body)
+    if (!Array.isArray(items) || items.length < 1 || items.length > 25) throw new ApiError(400, 'Impor harus berisi 1–25 soal.')
+    const used = new Set()
+    const validated = items.map((item, index) => {
+      try {
+        const {id} = inputObject(item)
+        requestId(id, 'BS-')
+        if (used.has(id)) throw new ApiError(400, 'ID soal dalam satu file harus berbeda.')
+        used.add(id)
+        return {id, fields: questionInput({...item, status: 'draft'}).fields}
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error
+        throw new ApiError(error.status, `Soal ${index + 1}. ${error.message}`)
+      }
+    })
+    return transaction(pool, async (client) => {
+      const drafts = []
+      for (const {id, fields} of validated) {
+        drafts.push(await createQuestion(client, id, fields, 'draft', 'Draf diimpor dari JSON.', account))
       }
       return drafts
     })
   }
 
   async function saveQuestion(id, body, existing, account) {
+    requirePermission(account, 'write')
     if (!existing) requestId(id, 'BS-')
     const {fields, status, note} = questionInput(body)
     return transaction(pool, async (client) => {
@@ -154,6 +186,8 @@ export async function openWorkspace(pool) {
       }
 
       const current = await requireQuestion(client, id, true)
+      requireQuestionAccess(account, current, true)
+      requireScope(account, {...current, course: fields.course})
       checkRevision(current, body.revision)
       if (!editableStatuses.includes(current.status)) {
         throw new ApiError(409, 'Hanya soal draf atau perlu revisi yang dapat diedit.')
@@ -172,11 +206,13 @@ export async function openWorkspace(pool) {
   }
 
   async function decide(id, body, account) {
+    requirePermission(account, 'review')
     const data = inputObject(body)
     const status = choiceField(data.status, Object.keys(decisions), 'Keputusan review')
     const note = stringField(data.note ?? '', 'Catatan review', 2_000, status !== 'approved')
     return transaction(pool, async (client) => {
       const current = await requireQuestion(client, id, true)
+      requireQuestionAccess(account, current)
       checkRevision(current, data.revision)
       if (current.status !== 'review') throw new ApiError(409, 'Soal ini sudah keluar dari antrean review.')
       const question = {...current, status, reviewNote: note || undefined, revision: current.revision + 1, updated: now()}
@@ -187,9 +223,9 @@ export async function openWorkspace(pool) {
     })
   }
 
-  async function history(id) {
+  async function history(id, account) {
     return transaction(pool, async (client) => {
-      await requireQuestion(client, id)
+      requireQuestionAccess(account, await requireQuestion(client, id))
       const {rows: versions} = await client.query(
         'SELECT version, created, actor, note, snapshot FROM question_versions WHERE question_id = $1 ORDER BY version DESC', [id],
       )
@@ -207,10 +243,12 @@ export async function openWorkspace(pool) {
   }
 
   async function savePackage(body, account) {
+    requirePermission(account, 'packages')
     const data = inputObject(body)
     const id = requestId(data.id, 'PK-')
     const name = stringField(data.name, 'Nama paket', 180)
     const course = choiceField(data.course, courses, 'Mata kuliah')
+    requireScope(account, {course, faculty: account.faculty, program: account.program})
     const ids = data.questionIds
     if (!Array.isArray(ids) || !ids.length || ids.length > 200 || ids.some((item) => typeof item !== 'string') || new Set(ids).size !== ids.length) {
       throw new ApiError(400, 'Pilih 1 sampai 200 soal yang berbeda.')
@@ -218,8 +256,10 @@ export async function openWorkspace(pool) {
 
     return transaction(pool, async (client) => {
       const created = now()
-      if (!(await insertPackage(client, {id, name, course, created}))) {
+      if (!(await insertPackage(client, {id, name, course, created, createdBy: account.username, faculty: account.faculty, program: account.program}))) {
         const [item] = await listPackages(client, id)
+        requireScope(account, item)
+        if (account.role !== 'admin_prodi' && item.createdBy !== account.username) throw new ApiError(403, 'Paket ini dibuat oleh pengguna lain.')
         if (name === item.name && course === item.course && ids.length === item.items.length && ids.every((value, index) => value === item.items[index].questionId)) return item
         throw new ApiError(409, 'ID paket sudah tersimpan. Buka kembali daftar paket.')
       }
@@ -228,6 +268,7 @@ export async function openWorkspace(pool) {
       if (rows.length !== ids.length) throw new ApiError(404, 'Satu atau beberapa soal tidak ditemukan.')
       const byId = new Map(rows.map((row) => [row.id, row.data]))
       const questions = ids.map((value) => byId.get(value))
+      questions.forEach((question) => requireQuestionAccess(account, question))
       if (questions.some((question) => question.status !== 'approved' || question.course !== course)) {
         throw new ApiError(409, 'Paket hanya bisa memuat soal disetujui dari mata kuliah yang dipilih.')
       }
@@ -240,9 +281,10 @@ export async function openWorkspace(pool) {
   }
 
   async function exportReport(body, account) {
+    requirePermission(account, 'reports')
     const data = inputObject(body)
     const course = choiceField(data.course, ['', ...courses], 'Mata kuliah')
-    const questions = (await listQuestions(pool)).filter((question) => !course || question.course === course)
+    const questions = (await listQuestions(pool)).filter((question) => canReadQuestion(account, question) && (!course || question.course === course))
     const csv = serializeCsv([
       ['id_soal', 'versi', 'judul', 'mata_kuliah', 'status'],
       ...questions.map((question) => [question.id, question.version, question.title, question.course, statusInfo[question.status].label]),
@@ -254,15 +296,32 @@ export async function openWorkspace(pool) {
   const analysis = createAnalysis(pool, {record, requireQuestion, updateQuestion})
 
   return {
-    list: () => transaction(pool, async (client) => {
+    list: (account) => transaction(pool, async (client) => {
+      const allQuestions = await listQuestions(client)
+      if (account && !can(account, 'bank')) {
+        const scoped = allQuestions.filter((question) => account.role === 'admin_sistem' || inScope(account, question))
+        const counts = Object.fromEntries(Object.keys(statusInfo).map((status) => [status, scoped.filter((question) => question.status === status).length]))
+        return {questions: [], packages: [], summary: {total: scoped.length, counts,
+          courses: courses.filter((course) => scoped.some((question) => question.course === course)).map((course) => ({course, total: scoped.filter((question) => question.course === course).length}))}}
+      }
       const analyses = await latestAnalysis(client)
-      const questions = (await listQuestions(client)).map((question) => analyses.has(question.id) ? {...question, analysis: analyses.get(question.id)} : question)
-      return {questions, packages: await listPackages(client)}
+      const questions = allQuestions.filter((question) => !account || canReadQuestion(account, question)).map((question) => analyses.has(question.id) ? {...question, analysis: analyses.get(question.id)} : question)
+      const ids = new Set(questions.map((question) => question.id))
+      const packages = (await listPackages(client)).filter((item) => !account ||
+        (inScope(account, item) && (account.role === 'admin_prodi' || account.role === 'analis' ||
+          (can(account, 'packages') && item.items.every((question) => ids.has(question.questionId))))))
+      return {questions, packages}
     }, true),
-    saveQuestion, decide, history, savePackage, saveGeneratedQuestions, exportReport, analysis,
-    async audit() {
+    saveQuestion, decide, history, savePackage, saveGeneratedQuestions, importQuestions, exportReport, analysis,
+    async audit(account) {
+      requirePermission(account, 'audit')
       const {rows} = await pool.query('SELECT id, action, entity_id AS "entityId", title, version, actor, created FROM audit_entries ORDER BY id DESC LIMIT 100')
-      return rows
+      if (account.role === 'admin_sistem') return rows.map((row) => ({...row, title: 'Objek aktivitas'}))
+      const scopedQuestions = (await listQuestions(pool)).filter((item) => inScope(account, item))
+      const scopedPackages = (await listPackages(pool)).filter((item) => inScope(account, item))
+      const imports = await analysis.listImports(account)
+      const ids = new Set([...scopedQuestions, ...scopedPackages, ...imports].map((item) => item.id))
+      return rows.filter((row) => ids.has(row.entityId) || (['report.exported', 'account.created', 'account.updated'].includes(row.action) && row.actor === account.username))
     },
     health: () => pool.query('SELECT 1'),
     close: () => pool.end(),

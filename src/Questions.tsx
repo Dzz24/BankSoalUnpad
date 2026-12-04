@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, ClipboardCheck, Clock3, Eye, History, ListChecks, Plus, RotateCcw, Search, Sparkles, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { getDraftExample } from './api'
-import { courses, formats, formatDate, levels, statusInfo, type Course, type Format, type Level, type Question, type QuestionFields, type QuestionInput, type ReviewStatus } from './data'
+import { getDraftExample, importQuestions } from './api'
+import { courses, downloadFile, formats, formatDate, levels, statusInfo, type Course, type Format, type Level, type Question, type QuestionFields, type QuestionInput, type ReviewStatus } from './data'
 import { QuestionHistoryPanel } from './History'
 import { QuestionGenerator } from './QuestionGenerator'
 import { Dialog, Empty, PageHeading, Pill, StatusPill } from './ui'
@@ -9,7 +9,7 @@ import { Dialog, Empty, PageHeading, Pill, StatusPill } from './ui'
 const pageSize = 7
 const defaultOptions = ['', '', '', '']
 
-export function QuestionBank({questions, params, onOpen}: {questions: Question[]; params: URLSearchParams; onOpen: (id: string) => void}) {
+export function QuestionBank({questions, params, onOpen, canCreate = true}: {questions: Question[]; params: URLSearchParams; onOpen: (id: string) => void; canCreate?: boolean}) {
   const [term, setTerm] = useState(params.get('q') ?? '')
   const [status, setStatus] = useState(params.get('status') ?? '')
   const [course, setCourse] = useState('')
@@ -42,7 +42,7 @@ export function QuestionBank({questions, params, onOpen}: {questions: Question[]
 
   return <>
     <PageHeading title="Bank Soal" description="Cari, filter, dan kelola koleksi soal berdasarkan mata kuliah."
-      action={<a className="button primary" href="#/buat-soal"><Plus size={18} /> Buat Soal</a>} />
+      action={canCreate && <a className="button primary" href="#/buat-soal"><Plus size={18} /> Buat Soal</a>} />
 
     <section className="card table-card">
       <div className="table-tools">
@@ -142,8 +142,9 @@ export function Review({questions, onOpen}: {questions: Question[]; onOpen: (id:
   </>
 }
 
-export function QuestionDialog({question, review, onClose, onDecision}: {
+export function QuestionDialog({question, review, onClose, onDecision, canEdit = true, canDuplicate = false}: {
   question: Question; review: boolean; onClose: () => void; onDecision: (question: Question, status: ReviewStatus, note: string) => Promise<void>
+  canEdit?: boolean; canDuplicate?: boolean
 }) {
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
@@ -197,8 +198,8 @@ export function QuestionDialog({question, review, onClose, onDecision}: {
         <button className="button primary" disabled={pending} onClick={() => void decide('approved')}><Check size={17} /> {pending ? 'Menyimpan…' : 'Setujui'}</button>
       </> : <>
         {review && <button className="button secondary" onClick={() => setView('detail')}>Kembali ke Pemeriksaan</button>}
-        {!review && question.status === 'review' && <button className="button secondary" onClick={() => {onClose(); window.location.hash = '/review-soal'}}>Buka Antrean Review</button>}
-        {['draft', 'revision'].includes(question.status) && <a className="button primary" href={`#/buat-soal?id=${encodeURIComponent(question.id)}`} onClick={onClose}>Edit Soal</a>}
+        {canEdit && ['draft', 'revision'].includes(question.status) && <a className="button primary" href={`#/buat-soal?id=${encodeURIComponent(question.id)}`} onClick={onClose}>Edit Soal</a>}
+        {!review && canDuplicate && <a className="button secondary" href={`#/buat-soal?salin=${encodeURIComponent(question.id)}`} onClick={onClose}>Gandakan Soal</a>}
         <button className="button secondary" onClick={onClose}>Tutup</button>
       </>}
     </footer>
@@ -211,11 +212,11 @@ const editorValues = ({title, course, topic, level, format, stem, options, answe
   title, course, topic, level, format, stem, options, answer, explanation,
 })
 
-export function QuestionEditor({question, onSave, onGenerated, batchQuestions = []}: {
-  question?: Question; onSave: (input: QuestionInput, id: string, revision?: number) => Promise<void>
-  onGenerated: (drafts: Question[]) => void; batchQuestions?: Question[]
+export function QuestionEditor({question, copyFrom, onSave, onGenerated, onImported, batchQuestions = []}: {
+  question?: Question; copyFrom?: QuestionFields; onSave: (input: QuestionInput, id: string, revision?: number) => Promise<void>
+  onGenerated: (drafts: Question[]) => void; onImported: (drafts: Question[]) => void; batchQuestions?: Question[]
 }) {
-  const [draft, setDraft] = useState<EditorValues>(() => question ? editorValues(question) : initialEditor)
+  const [draft, setDraft] = useState<EditorValues>(() => question ? editorValues(question) : copyFrom ? editorValues(copyFrom) : initialEditor)
   const [id] = useState(() => question?.id ?? `BS-${crypto.randomUUID().toUpperCase()}`)
   const [error, setError] = useState('')
   const [changeNote, setChangeNote] = useState('')
@@ -223,6 +224,7 @@ export function QuestionEditor({question, onSave, onGenerated, batchQuestions = 
   const [mode, setMode] = useState<'manual' | 'ai'>('manual')
   const [loadingExample, setLoadingExample] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const [showImport, setShowImport] = useState(false)
 
   function change<K extends keyof EditorValues>(key: K, value: EditorValues[K]) {
     setDraft((previous) => ({...previous, [key]: value}))
@@ -272,7 +274,9 @@ export function QuestionEditor({question, onSave, onGenerated, batchQuestions = 
 
   return <>
     <a className="back-link" href="#/bank-soal"><ArrowLeft size={16} /> Kembali ke Bank Soal</a>
-    <PageHeading title={question ? 'Edit Soal' : 'Buat Soal'} description="Lengkapi pertanyaan, pilihan jawaban, dan metadata soal." />
+    <PageHeading title={question ? 'Edit Soal' : 'Buat Soal'} description="Lengkapi pertanyaan, pilihan jawaban, dan metadata soal."
+      action={!question && !copyFrom && <button className="button secondary" disabled={pending || generating} onClick={() => setShowImport(true)}>Impor Soal JSON</button>} />
+    {showImport && <QuestionImport onClose={() => setShowImport(false)} onImported={onImported} />}
     {batchQuestions.length > 0 && <section className="card generated-drafts" aria-label="Draf hasil AI">
       <div><h2>{batchQuestions.length} Draf Hasil AI</h2><p className="muted">Pilih soal untuk memeriksa isi, kunci, dan pembahasannya.</p></div>
       <nav aria-label="Pilih draf hasil AI">{batchQuestions.map((item, index) => <a key={item.id}
@@ -327,6 +331,54 @@ export function QuestionEditor({question, onSave, onGenerated, batchQuestions = 
       </aside>
     </div>
   </>
+}
+
+function QuestionImport({onClose, onImported}: {onClose: () => void; onImported: (drafts: Question[]) => void}) {
+  const [items, setItems] = useState<object[] | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function read(file?: File) {
+    setItems(null)
+    setError('')
+    if (!file) return
+    setBusy(true)
+    try {
+      if (!file.name.toLowerCase().endsWith('.json') || file.size > 100_000) throw new Error('Pilih file JSON dengan ukuran maksimal 100 KB.')
+      const input: unknown = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
+      if (!Array.isArray(input) || input.length < 1 || input.length > 25 || input.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+        throw new Error('Isi file dengan daftar 1–25 objek soal sesuai template.')
+      }
+      setItems(input.map((item) => ({...item, id: `BS-${crypto.randomUUID().toUpperCase()}`})))
+    } catch (failure) {
+      setError(failure instanceof SyntaxError ? 'File bukan JSON yang valid.' : failure instanceof Error ? failure.message : 'File gagal dibaca.')
+    } finally { setBusy(false) }
+  }
+
+  async function submit() {
+    if (!items || busy) return
+    setBusy(true)
+    setError('')
+    try { onImported(await importQuestions(items)) }
+    catch (failure) { setError(failure instanceof Error ? failure.message : 'Impor soal gagal.') }
+    finally { setBusy(false) }
+  }
+
+  async function template() {
+    try { downloadFile('template-bank-soal.json', new Blob([JSON.stringify([await getDraftExample()], null, 2)], {type: 'application/json'})) }
+    catch (failure) { setError(failure instanceof Error ? failure.message : 'Template tidak dapat diunduh.') }
+  }
+
+  return <Dialog title="Impor Soal JSON" onClose={() => {if (!busy) onClose()}}>
+    <div className="dialog-content">
+      <p>Impor hingga 25 soal sekaligus sebagai draf. Kolom <code>answer</code> memakai indeks 0 untuk A, 1 untuk B, 2 untuk C, dan 3 untuk D.</p>
+      <button className="text-button" type="button" onClick={() => void template()}>Unduh Template JSON</button>
+      <label className="field">File soal<input type="file" accept=".json,application/json" disabled={busy} onChange={(event) => void read(event.target.files?.[0])} /></label>
+      {items && <p>{items.length} draf siap divalidasi.</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </div>
+    <footer className="dialog-footer"><button className="button secondary" disabled={busy} onClick={onClose}>Batal</button><button className="button primary" disabled={!items || busy} onClick={() => void submit()}>{busy ? 'Memproses…' : 'Validasi & Simpan'}</button></footer>
+  </Dialog>
 }
 
 export function AnalysisPill({question}: {question: Question}) {

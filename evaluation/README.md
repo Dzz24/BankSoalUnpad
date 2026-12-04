@@ -31,6 +31,8 @@ evaluation/
 
 ## Format input dari Rizki
 
+Di halaman **Analisis Kualitas**, pilih satu hasil ujian lalu klik **Unduh CSV Evaluasi CTT**. File langsung dapat dibaca sebagai `--ctt1` atau `--ctt2`. Layar **Bandingkan CTT 1 dan CTT 2** memasangkan ID yang sama. Gunakan `--mapping` pada skrip untuk memasangkan butir pengganti.
+
 Satu baris mewakili satu butir soal pada satu hasil/periode CTT.
 
 | Kolom | Makna |
@@ -43,9 +45,7 @@ Satu baris mewakili satu butir soal pada satu hasil/periode CTT.
 | `correct_option` | Kunci A/B/C/D |
 | `option_A_count` sampai `option_D_count` | Jumlah peserta yang memilih setiap opsi |
 
-**Sebelum menggunakan data asli:** konfirmasi dengan Rizki nama kolom, definisi indeks kesulitan, metode daya pembeda, aturan respons kosong, dan apakah distribusi opsi menghitung respons kosong atau tidak. Format ini adalah usulan awal, belum dikonfirmasi oleh Rizki.
-
-Template mengasumsikan indeks kesulitan berupa proporsi 0–1, bukan persen 0–100. Jika format output Rizki berbeda, sesuaikan pemetaan input sebelum menjalankan script.
+Ekspor web memakai proporsi benar 0–1 dan indeks D kelompok atas–bawah. `total_responses` adalah jumlah peserta yang menjadi dasar distribusi opsi. `scored_responses` adalah jumlah yang diberi skor mengikuti `blank_policy`. Kolom `blank_count` dan `invalid_count` menjelaskan respons tanpa pilihan. `option_count` bernilai `2` untuk Benar/Salah dan `4` untuk pilihan ganda. File versi lama tetap bisa dibaca. Selisih indeks dikosongkan saat versi metode atau pengaturan berbeda.
 
 Data di `sample_data/` adalah data dummy untuk mencoba program, bukan hasil ujian sesungguhnya.
 
@@ -113,3 +113,24 @@ python -m unittest discover -s tests -v
 7. Risyam membandingkan CTT 1 dan CTT 2 serta menyusun interpretasi before-after.
 
 **CTT 2 memerlukan data respons baru setelah soal revisi diuji.** Hasil generasi AI saja belum cukup untuk menghasilkan CTT 2.
+
+## Telaah akademik draf AI
+
+Jalankan dari root repo. Mode sampel memakai draf statis. Hapus `--sample` dan pilih folder baru untuk menjalankan paket kasus melalui model di `.env`. Ulangi dengan kasus dan parameter yang sama setelah perubahan prompt.
+
+```sh
+npm run ai:evaluate -- --out tmp/penilaian-sampel --sample
+npm run ai:evaluate -- --out tmp/penilaian-awal
+npm run ai:evaluate -- --before tmp/penilaian-awal/penilaian.csv --after tmp/penilaian-revisi/penilaian.csv
+```
+
+Dosen mengisi empat skor untuk tiap butir di `penilaian.csv`. Sisakan semua skor kosong hingga butir diperiksa. Gunakan `tags` dengan pemisah `|` dan tulis bukti atau saran perbaikan di `catatan`.
+
+| Aspek | 0 | 1 | 2 |
+|---|---|---|---|
+| Kunci dan pembahasan | Kunci salah atau lebih dari satu jawaban benar | Kunci benar, pembahasan kurang lengkap | Satu kunci benar dengan pembahasan yang mendukung |
+| Materi | Di luar rujukan atau mengandung kesalahan fakta | Relevan, tetapi sebagian konteks perlu dikoreksi | Sesuai konsep dan rujukan yang diberikan |
+| Pengecoh | Opsi tumpang tindih atau mudah ditebak | Sebagian opsi masuk akal | Semua pengecoh masuk akal dan jelas salah |
+| Level kognitif | Proses berpikir berbeda dari target | Target tercapai sebagian | Proses berpikir sesuai target |
+
+`run.json` mencatat kasus, keberhasilan, provider, model, dan hash instruksi prompt. Bandingkan jumlah butir yang dinilai, rerata tiap aspek, dan frekuensi masalah per kasus. Gunakan catatan dosen untuk menafsirkan perubahan.

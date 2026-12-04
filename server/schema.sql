@@ -65,6 +65,34 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 
 CREATE INDEX IF NOT EXISTS auth_sessions_expiration ON auth_sessions(expires_at);
 
+-- Migrasi akun lama. Akun admin demo menjadi administrator unit.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'auth_users' AND column_name = 'role') THEN
+    ALTER TABLE auth_users ADD COLUMN role text NOT NULL DEFAULT 'dosen'
+      CHECK (role IN ('admin_sistem', 'admin_prodi', 'dosen', 'reviewer', 'analis', 'pimpinan'));
+    UPDATE auth_users SET role = 'admin_prodi' WHERE username = 'admin';
+  END IF;
+END $$;
+ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS faculty text NOT NULL DEFAULT 'FMIPA';
+ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS program text NOT NULL DEFAULT 'Informatika';
+ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS courses text[] NOT NULL DEFAULT
+  ARRAY['Basis Data', 'Struktur Data', 'Algoritma', 'Jaringan Komputer', 'Sistem Operasi', 'Keamanan TI', 'Kecerdasan Buatan'];
+
+UPDATE questions AS q SET data = jsonb_set(q.data, '{ownerUsername}', to_jsonb(created.actor))
+FROM (SELECT DISTINCT ON (entity_id) entity_id, actor FROM audit_entries
+  WHERE action = 'question.created' ORDER BY entity_id, id) AS created
+WHERE q.id = created.entity_id AND NOT q.data ? 'ownerUsername'
+  AND EXISTS (SELECT 1 FROM auth_users WHERE username = created.actor);
+UPDATE questions AS q SET data = jsonb_set(q.data, '{ownerUsername}', to_jsonb(account.username))
+FROM (SELECT display_name, min(username) AS username FROM auth_users GROUP BY display_name HAVING count(*) = 1) AS account
+WHERE NOT q.data ? 'ownerUsername' AND q.data->>'owner' = account.display_name;
+
+ALTER TABLE exam_packages ADD COLUMN IF NOT EXISTS created_by text;
+ALTER TABLE exam_packages ADD COLUMN IF NOT EXISTS faculty text NOT NULL DEFAULT 'FMIPA';
+ALTER TABLE exam_packages ADD COLUMN IF NOT EXISTS program text NOT NULL DEFAULT 'Informatika';
+
 -- Analisis CTT dan tindak lanjut soal (branch eksperimen exp/ctt-alur-penuh).
 CREATE TABLE IF NOT EXISTS exam_imports (
   id text PRIMARY KEY,
@@ -111,6 +139,18 @@ CREATE TABLE IF NOT EXISTS analysis_results (
 
 CREATE INDEX IF NOT EXISTS analysis_results_question ON analysis_results(question_id);
 
+CREATE TABLE IF NOT EXISTS rasch_records (
+  id text PRIMARY KEY,
+  run_id text NOT NULL,
+  question_id text NOT NULL,
+  data jsonb NOT NULL,
+  actor text NOT NULL,
+  created timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (run_id, question_id) REFERENCES analysis_results(run_id, question_id)
+);
+
+CREATE INDEX IF NOT EXISTS rasch_records_run ON rasch_records(run_id, question_id);
+
 CREATE TABLE IF NOT EXISTS follow_up_decisions (
   run_id text NOT NULL,
   question_id text NOT NULL,
@@ -122,3 +162,22 @@ CREATE TABLE IF NOT EXISTS follow_up_decisions (
   PRIMARY KEY (run_id, question_id),
   FOREIGN KEY (run_id, question_id) REFERENCES analysis_results(run_id, question_id)
 );
+
+-- Tabel aplikasi diakses melalui backend. Pemilik tabel PostgreSQL tetap dapat mengelolanya.
+DO $$
+DECLARE
+  app_table text;
+  api_role text;
+BEGIN
+  FOREACH app_table IN ARRAY ARRAY['bank_soal_metadata', 'questions', 'question_versions', 'exam_packages', 'package_items',
+    'audit_entries', 'auth_users', 'auth_sessions', 'exam_imports', 'exam_responses', 'analysis_runs', 'analysis_results', 'follow_up_decisions', 'rasch_records']
+  LOOP
+    EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', current_schema(), app_table);
+    FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role']
+    LOOP
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = api_role) THEN
+        EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', current_schema(), app_table, api_role);
+      END IF;
+    END LOOP;
+  END LOOP;
+END $$;

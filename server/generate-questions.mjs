@@ -1,4 +1,5 @@
 import { cognitiveLevels, courses } from '../shared/question-fields.js'
+import { createHash, randomUUID } from 'node:crypto'
 import { ApiError, choiceField, inputObject, questionInput, stringField } from './validation.mjs'
 
 const optionIds = ['A', 'B', 'C', 'D']
@@ -206,5 +207,7 @@ export async function generateQuestions(body, {
   } catch {
     throw invalidOutput('Respons AI tidak berisi JSON soal yang valid. Coba kembali.')
   }
-  return validateGeneratedQuestions(parsed, input)
+  const output = validateGeneratedQuestions(parsed, input)
+  const promptHash = createHash('sha256').update(request.body.instructions ?? request.body.system_instruction).digest('hex')
+  return {...output, generation: {runId: randomUUID(), provider, model: selectedModel, promptHash}}
 }

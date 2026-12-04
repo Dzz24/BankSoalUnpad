@@ -37,5 +37,20 @@ class EvaluatorTests(unittest.TestCase):
             with self.assertRaises(EvaluationError):
                 load_ctt(path)
 
+    def test_web_export_two_options_and_incompatible_methods(self):
+        header = ('question_id,item_version,total_responses,difficulty_index,discrimination_index,correct_option,'
+                  'option_A_count,option_B_count,option_C_count,option_D_count,option_count,blank_count,'
+                  'invalid_count,method_version,blank_policy,group_fraction\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp) / 'before.csv', Path(tmp) / 'after.csv'
+            before.write_text(header + 'Q1,1,10,0.6,-0.1,A,6,3,0,0,2,1,0,1.2,incorrect,0.27\n', encoding='utf-8-sig')
+            after.write_text(header + 'Q1,2,10,0.66,0.2,A,6,3,0,0,2,1,0,1.2,exclude,0.27\n', encoding='utf-8-sig')
+            old, new = load_ctt(before), load_ctt(after)
+            observations = initial_review(old)[0]['observations']
+            self.assertNotIn('Pengecoh tidak dipilih', observations)
+            self.assertIn('Respons kosong: 1', observations)
+            pairs, _ = load_pairs(old, new)
+            self.assertIsNone(compare(old, new, pairs)[0]['difficulty_delta_ctt2_minus_ctt1'])
+
 if __name__ == '__main__':
     unittest.main()

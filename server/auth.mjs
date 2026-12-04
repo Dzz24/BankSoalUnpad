@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import express from 'express'
 import { transaction } from './database.mjs'
 import { ApiError, inputObject } from './validation.mjs'
+import { requirePermission } from './access.mjs'
 
 const deriveKey = promisify(scrypt)
 const hashOptions = {N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024}
@@ -51,12 +52,12 @@ export function createAuth(pool) {
     const token = readToken(request)
     if (!token) return null
     const {rows: [row]} = await pool.query(
-      `SELECT auth_users.username, auth_users.display_name AS name, expires_at AS "expiresAt"
+      `SELECT auth_users.username, auth_users.display_name AS name, auth_users.role, auth_users.faculty, auth_users.program, auth_users.courses, expires_at AS "expiresAt"
        FROM auth_sessions JOIN auth_users USING (username)
        WHERE token_hash = $1 AND expires_at > now()`,
       [tokenHash(token)],
     )
-    return row ? {user: {username: row.username, name: row.name}, expiresAt: row.expiresAt} : null
+    return row ? {user: {username: row.username, name: row.name, role: row.role, faculty: row.faculty, program: row.program, courses: row.courses}, expiresAt: row.expiresAt} : null
   }
 
   async function removeSession(client, request) {
@@ -80,7 +81,7 @@ export function createAuth(pool) {
     }
 
     const {rows: [account]} = await pool.query(
-      'SELECT username, display_name, password_salt, password_hash FROM auth_users WHERE username = $1', [username],
+      'SELECT username, display_name, role, faculty, program, courses, password_salt, password_hash FROM auth_users WHERE username = $1', [username],
     )
     const candidate = await hashPassword(password, account?.password_salt ?? dummySalt)
     if (!timingSafeEqual(candidate, account?.password_hash ?? dummyHash) || !account) throw new ApiError(401, credentialsError)
@@ -88,6 +89,8 @@ export function createAuth(pool) {
     const token = randomBytes(32).toString('base64url')
     const expiresAt = new Date(Date.now() + sessionLifetime)
     await transaction(pool, async (client) => {
+      const current = await client.query('SELECT 1 FROM auth_users WHERE username = $1 AND password_hash = $2 FOR UPDATE', [username, candidate])
+      if (!current.rowCount) throw new ApiError(401, credentialsError)
       await removeSession(client, request)
       await client.query('DELETE FROM auth_sessions WHERE expires_at <= now()')
       await client.query(
@@ -98,7 +101,7 @@ export function createAuth(pool) {
 
     attempts.delete(request.ip)
     response.cookie(cookieName, token, {...cookieOptions(request), maxAge: sessionLifetime})
-    response.json({session: {user: {username: account.username, name: account.display_name}, expiresAt}})
+    response.json({session: {user: {username: account.username, name: account.display_name, role: account.role, faculty: account.faculty, program: account.program, courses: account.courses}, expiresAt}})
   })
 
   router.post('/logout', async (request, response) => {
@@ -116,5 +119,9 @@ export function createAuth(pool) {
     next()
   }
 
-  return {router, requireSession}
+  const permit = (permission) => (_request, response, next) => {
+    requirePermission(response.locals.account, permission)
+    next()
+  }
+  return {router, requireSession, permit}
 }

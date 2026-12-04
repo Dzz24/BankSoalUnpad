@@ -120,7 +120,7 @@ function simulate(items) {
   return rows
 }
 
-const account = {username: values.actor, name: 'M Rizky Khatami'}
+const account = {username: values.actor, name: 'M Rizky Khatami', role: 'admin_prodi', faculty: 'FMIPA', program: 'Informatika', courses: ['Basis Data']}
 const course = 'Basis Data'
 const packageName = `UTS Basis Data – Uji ${itemCount} Soal`
 try {
